@@ -117,6 +117,8 @@ class BudgetProposalTest extends TestCase
             ->assertSee('value="27-05011-01"', false)->assertSee('value="27-05012-01"', false)->assertSee('value="27-05012-02"', false);
         $this->postJson(route('procurement.budget-proposals.codes', $proposal), ['codes' => [$ict->id => '27-05012-01', $systems->id => '27-05012-01']])->assertStatus(422);
         $this->postJson(route('procurement.budget-proposals.codes', $proposal), ['codes' => [$ict->id => '27-05012-02', $systems->id => '27-05012-01']])->assertOk();
+        // A code another PAP already has, sent alone: refused with a message, not a database error
+        $this->postJson(route('procurement.budget-proposals.codes', $proposal), ['codes' => [$plans->id => '27-05012-01']])->assertStatus(422)->assertJsonFragment(['message' => 'PAP code 27-05012-01 is given to more than one PAP.']);
         $this->postJson(route('procurement.budget-proposals.evaluate', $proposal))->assertStatus(422);   // PPRS's PAP has no code
         $this->postJson(route('procurement.budget-proposals.codes', $proposal), ['codes' => [$plans->id => '27-05011-01']])->assertOk();
         $this->postJson(route('procurement.budget-proposals.evaluate', $proposal))->assertOk();
@@ -131,5 +133,81 @@ class BudgetProposalTest extends TestCase
         $this->actingAs($this->misStaff)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('Add the training line');
         $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['id' => $systems->id, 'title' => 'Systems Development'])->assertOk();
         $this->assertSame('27-05012-01', $systems->fresh()->code);
+    }
+
+    public function test_proposals_are_started_written_and_submitted_within_the_budget_call(): void
+    {
+        // Set by the budget office on the Budget Allocation page; the deadline cannot come before the opening
+        $officer = User::factory()->create(['is_activated' => 1]);
+        $officer->givePermissionTo(Permission::findOrCreate('manage budget'));
+        $this->actingAs($officer)->postJson(route('procurement.budget.proposal-period.store'), ['fiscal_year' => 2027, 'opens_on' => '2027-01-05', 'closes_on' => '2027-01-04'])->assertStatus(422);
+        $this->postJson(route('procurement.budget.proposal-period.store'), ['fiscal_year' => 2027, 'opens_on' => '2027-01-05', 'closes_on' => '2027-02-27'])->assertOk();
+        $this->get(route('procurement.budget.index', ['fy' => 2027]))->assertOk()->assertSee('Jan 05 – Feb 27, 2027');
+        $this->actingAs($this->misStaff)->postJson(route('procurement.budget.proposal-period.store'), ['fiscal_year' => 2027, 'opens_on' => '2027-01-01', 'closes_on' => '2027-12-31'])->assertForbidden();
+
+        // Before it opens: not started
+        $this->travelTo('2026-12-20');
+        $this->get(route('procurement.budget-proposals.index', ['fy' => 2027]))->assertOk()->assertSee('Not open yet')->assertDontSee('py-0 btn-open"', false);
+        $this->postJson(route('procurement.budget-proposals.open'), ['department_id' => $this->ppspd->id, 'fiscal_year' => 2027])
+            ->assertStatus(422)->assertJsonFragment(['message' => 'FY 2027 Budget Proposals open on Jan 05, 2027.']);
+
+        // Open: started, written, submitted; the days left are shown
+        $this->travelTo('2027-02-20');
+        $this->get(route('procurement.budget-proposals.index', ['fy' => 2027]))->assertOk()->assertSee('8 days left');
+        $this->postJson(route('procurement.budget-proposals.open'), ['department_id' => $this->ppspd->id, 'fiscal_year' => 2027])->assertOk();
+        $proposal = BudgetProposal::sole();
+        $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['office_id' => $this->mis->id, 'title' => 'ICT Infrastructure Management'])->assertOk();
+
+        // After the deadline: locked (writing, submitting, starting another department's)
+        $this->travelTo('2027-02-28');
+        $this->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('proposals are locked')->assertDontSee('id="btn_submit"', false);
+        $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['office_id' => $this->mis->id, 'title' => 'Late PAP'])
+            ->assertStatus(422)->assertJsonFragment(['message' => 'The deadline for FY 2027 Budget Proposals was Feb 27, 2027. Ask the budget office to extend it.']);
+        $this->postJson(route('procurement.budget-proposals.submit', $proposal))->assertStatus(422);
+        $this->actingAs($this->outsider)->postJson(route('procurement.budget-proposals.open'), ['department_id' => Office::where('acronym', 'LEGAL')->value('id'), 'fiscal_year' => 2027])->assertStatus(422);
+
+        // Extended: open again, submitted
+        $this->actingAs($officer)->postJson(route('procurement.budget.proposal-period.store'), ['fiscal_year' => 2027, 'opens_on' => '2027-01-05', 'closes_on' => '2027-03-06'])->assertOk();
+        $this->assertSame(1, \App\Models\Procurement\BudgetProposalPeriod::count());
+        $this->actingAs($this->misStaff)->postJson(route('procurement.budget-proposals.submit', $proposal))->assertOk();
+
+        // Returned after the deadline: still corrected and resubmitted, marked late
+        $this->travelTo('2027-03-10');
+        $this->actingAs($this->evaluator)->postJson(route('procurement.budget-proposals.return', $proposal), ['remarks' => 'Add the travel line'])->assertOk();
+        $this->actingAs($this->misStaff)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('can still be corrected and resubmitted');
+        $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['office_id' => $this->mis->id, 'title' => 'Systems Development'])->assertOk();
+        $this->postJson(route('procurement.budget-proposals.submit', $proposal))->assertOk();
+        $this->get(route('procurement.budget-proposals.index', ['fy' => 2027]))->assertOk()->assertSee('late</span>', false);
+
+        // No period for a year: open any time
+        $this->actingAs($officer)->deleteJson(route('procurement.budget.proposal-period.destroy'), ['fiscal_year' => 2027])->assertOk();
+        $this->actingAs($this->outsider)->postJson(route('procurement.budget-proposals.open'), ['department_id' => Office::where('acronym', 'LEGAL')->value('id'), 'fiscal_year' => 2027])->assertOk();
+    }
+
+    public function test_the_dashboard_reminds_of_the_budget_deadline(): void
+    {
+        $this->withoutVite();
+        \App\Models\Procurement\BudgetProposalPeriod::create(['fiscal_year' => 2027, 'opens_on' => '2026-11-02', 'closes_on' => '2026-12-11']);
+        $this->travelTo('2026-12-03');
+        $officer = User::factory()->create(['is_activated' => 1]);
+        $officer->givePermissionTo(Permission::findOrCreate('manage budget'));
+
+        // The department, until it submits (Dec 3 to 11, both days included)
+        $this->actingAs($this->misStaff)->get(route('app.main.home'))->assertOk()
+            ->assertSee('Submit the FY 2027 Budget Proposal of PPSPD · 9 days left')->assertSee('FY 2027 Budget Proposal deadline');
+        $this->actingAs($officer)->get(route('app.main.home'))->assertOk()
+            ->assertSee('Departments yet to submit FY 2027 Budget Proposals · 9 days left');
+
+        // Submitted: gone for the department; the evaluator sees it waiting (the dashboard shows FY 2026)
+        $proposal = app(\App\Services\Procurement\BudgetProposalService::class)->forDepartment($this->ppspd, 2027);
+        app(\App\Services\Procurement\BudgetProposalService::class)->addPap($proposal, $this->mis, 'ICT Infrastructure Management');
+        app(\App\Services\Procurement\BudgetProposalService::class)->submit($proposal->fresh(), $this->misStaff);
+        $this->actingAs($this->misStaff)->get(route('app.main.home'))->assertOk()->assertDontSee('Submit the FY 2027 Budget Proposal');
+        $this->actingAs($this->evaluator)->get(route('app.main.home'))->assertOk()
+            ->assertSeeInOrder(['Budget proposals to evaluate', '1'])->assertSee('Departments yet to submit FY 2027 Budget Proposals');
+
+        // After the deadline: no reminder
+        $this->travelTo('2026-12-12');
+        $this->actingAs($officer)->get(route('app.main.home'))->assertOk()->assertDontSee('Departments yet to submit');
     }
 }

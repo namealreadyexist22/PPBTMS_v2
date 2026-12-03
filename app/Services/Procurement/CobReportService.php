@@ -115,7 +115,7 @@ class CobReportService
         // toBase(): rows are arrays (an empty Eloquent collection's merge() would expect models)
         $papsOf = fn (Office $office) => ($budgetProposal?->paps ?? collect())->toBase()->where('office_id', $office->id)
             ->sortBy(fn ($pap) => [$pap->code === null ? 1 : 0, (string) $pap->code, $pap->sort_order, $pap->id])
-            ->map(fn ($pap) => $this->papRow($pap, $items->get($pap->id, collect()), $fund, $semiId))
+            ->map(fn ($pap) => $this->papRow($pap, $items->get($pap->id, collect()), $fund, $semiId, $fiscalYear))
             ->values();
 
         $blocks = [];
@@ -170,9 +170,10 @@ class CobReportService
     }
 
     /**
-     * One PAP: CO and MOOE, MOOE per expense class (0 = unclassified), per location, and its CO projects.
+     * One PAP: CO and MOOE, MOOE per expense class (0 = unclassified), per location, its CO projects,
+     * and its budget per quarter (Form A).
      */
-    protected function papRow(BudgetPap $pap, Collection $items, FundGroup $fund, ?int $semiId): array
+    protected function papRow(BudgetPap $pap, Collection $items, FundGroup $fund, ?int $semiId, int $fiscalYear): array
     {
         // Only what is charged to the department's fund
         $items = $items->filter(fn (PpmpItem $i) => ($i->fundSource?->fund_group ?? FundGroup::Regular) === $fund);
@@ -200,8 +201,14 @@ class CobReportService
             'title'       => $pap->title,
             // Performance Contract (Form A)
             'description' => null,
-            'indicators'  => $pap->indicators,
-            'co'          => $coItems->sum(fn ($i) => Money::toCents($i->estimated_budget)),
+            // Physical targets: from the PPMP projects linked to the indicator, else as typed
+            'indicators'  => $pap->indicators->map(function ($indicator) use ($items, $fiscalYear) {
+                $linked = $items->where('budget_pap_indicator_id', $indicator->id);
+
+                return $linked->isEmpty() ? $indicator : (clone $indicator)->forceFill($indicator->targetsFrom($linked, $fiscalYear));
+            }),
+            'quarters'    => $this->quarters($items, $lines, $fiscalYear),
+            'co'          =>$coItems->sum(fn ($i) => Money::toCents($i->estimated_budget)),
             'mooe'        => $mooeEntries->sum('cents'),
             'mooeByClass' => $byClass($mooeEntries),
             'mooeByLocation' => $locationGroups($mooeEntries, 'location')
@@ -214,16 +221,45 @@ class CobReportService
         ];
     }
 
-    /** co, mooe, total and MOOE per expense class of some PAP rows. */
+    /**
+     * A PAP's budget per quarter, in centavos: each PPMP project in the quarter its procurement activity
+     * ends (one ending before the fiscal year, e.g. an EPA project, counts in Q1; after it, in Q4);
+     * budget lines have no date, so they are spread evenly, what does not divide going to Q4.
+     *
+     * @return array{0: int, 1: int, 2: int, 3: int}
+     */
+    protected function quarters(Collection $items, Collection $lines, int $fiscalYear): array
+    {
+        $quarters = [0, 0, 0, 0];
+
+        foreach ($items as $item) {
+            $quarters[$item->quarterIn($fiscalYear)] += Money::toCents($item->estimated_budget);
+        }
+
+        $lineCents = $lines->sum(fn ($l) => Money::toCents($l->amount));
+        $even = intdiv($lineCents, 4);
+        foreach ([0, 1, 2] as $q) {
+            $quarters[$q] += $even;
+        }
+        $quarters[3] += $lineCents - 3 * $even;
+
+        return $quarters;
+    }
+
+    /** co, mooe, total, MOOE per expense class and budget per quarter of some PAP rows. */
     protected function sumRows(Collection $rows): array
     {
         $byClass = [];
+        $quarters = [0, 0, 0, 0];
         foreach ($rows as $row) {
             foreach ($row['mooeByClass'] as $class => $cents) {
                 $byClass[$class] = ($byClass[$class] ?? 0) + $cents;
             }
+            foreach ($row['quarters'] as $q => $cents) {
+                $quarters[$q] += $cents;
+            }
         }
 
-        return ['co' => $rows->sum('co'), 'mooe' => $rows->sum('mooe'), 'total' => $rows->sum('co') + $rows->sum('mooe'), 'mooeByClass' => $byClass];
+        return ['co' => $rows->sum('co'), 'mooe' => $rows->sum('mooe'), 'total' => $rows->sum('co') + $rows->sum('mooe'), 'mooeByClass' => $byClass, 'quarters' => $quarters];
     }
 }

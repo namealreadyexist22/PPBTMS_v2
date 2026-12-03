@@ -131,6 +131,7 @@ class PpmpService
         $data = $this->applyExpenseClass($this->applyUnitCost($this->applyStandardItem($data, $ppmp)));
         $this->assertItemData($data);
         $this->assertPapBelongs($ppmp, $data['ppmp_pap_id'] ?? null);
+        $data = $this->applyIndicator($data, (int) $data['ppmp_pap_id']);
 
         return DB::transaction(function () use ($ppmp, $data) {
             $data['sort_order'] ??= (int) $ppmp->items()->max('sort_order') + 1;
@@ -156,6 +157,13 @@ class PpmpService
 
         if (array_key_exists('ppmp_pap_id', $data)) {
             $this->assertPapBelongs($ppmp, $data['ppmp_pap_id']);
+        }
+        $papId = (int) ($data['ppmp_pap_id'] ?? $item->ppmp_pap_id);
+        if (array_key_exists('budget_pap_indicator_id', $data)) {
+            $data = $this->applyIndicator($data, $papId);
+        } elseif ($item->budget_pap_indicator_id && $papId !== (int) $item->ppmp_pap_id) {
+            // Moved to another PAP without picking an indicator: the old PAP's indicator no longer applies
+            $data['budget_pap_indicator_id'] = null;
         }
 
         if (isset($data['estimated_budget'])
@@ -430,6 +438,23 @@ class PpmpService
         if (! $papId || ! $ppmp->paps()->whereKey($papId)->exists()) {
             throw new ProcurementException('Choose the PAP this project belongs to.');
         }
+    }
+
+    /**
+     * The performance indicator a project counts toward (Form A targets): one of its PAP's, or none.
+     */
+    protected function applyIndicator(array $data, int $ppmpPapId): array
+    {
+        $indicatorId = ($data['budget_pap_indicator_id'] ?? null) ?: null;
+
+        if ($indicatorId) {
+            $budgetPapId = PpmpPap::whereKey($ppmpPapId)->value('budget_pap_id');
+            if (! \App\Models\Procurement\BudgetPapIndicator::whereKey($indicatorId)->where('budget_pap_id', $budgetPapId)->exists()) {
+                throw new ProcurementException('Choose a performance indicator of the project\'s PAP.');
+            }
+        }
+
+        return ['budget_pap_indicator_id' => $indicatorId] + $data;
     }
 
     /** With both quantity and unit cost, the estimated budget is quantity x unit cost. */

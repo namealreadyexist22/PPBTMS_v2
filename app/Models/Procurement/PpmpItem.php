@@ -13,7 +13,7 @@ use Illuminate\Support\Str;
 class PpmpItem extends Model
 {
     protected $fillable = [
-        'ppmp_id', 'ppmp_pap_id', 'line_uuid', 'item_id', 'description', 'project_type', 'quantity', 'unit_id', 'unit_cost',
+        'ppmp_id', 'ppmp_pap_id', 'budget_pap_indicator_id', 'line_uuid', 'item_id', 'description', 'project_type', 'quantity', 'unit_id', 'unit_cost',
         'quantity_size', 'print_brief_specs', 'specifications', 'procurement_mode_id', 'pre_proc_conference', 'is_epa', 'proc_start', 'proc_end',
         'delivery_period', 'fund_source_id', 'allotment_class', 'expense_class_id', 'location_id', 'deployment', 'justification', 'estimated_budget', 'committed_amount',
         'committed_quantity', 'supporting_documents', 'market_scoping', 'remarks', 'sort_order',
@@ -116,6 +116,27 @@ class PpmpItem extends Model
     public function pap(): BelongsTo
     {
         return $this->belongsTo(PpmpPap::class, 'ppmp_pap_id');
+    }
+
+    /** The performance indicator of its PAP it counts toward (Form A physical targets) */
+    public function indicator(): BelongsTo
+    {
+        return $this->belongsTo(BudgetPapIndicator::class, 'budget_pap_indicator_id');
+    }
+
+    /**
+     * The quarter of the fiscal year its procurement activity ends, 0-3. One ending before the fiscal
+     * year (procured early, e.g. EPA) counts in Q1; one ending after it, in Q4.
+     */
+    public function quarterIn(int $fiscalYear): int
+    {
+        $end = $this->proc_end;
+
+        return match (true) {
+            $end === null || $end->year < $fiscalYear => 0,
+            $end->year > $fiscalYear                  => 3,
+            default                                   => intdiv($end->month - 1, 3),
+        };
     }
 
     public function item(): BelongsTo

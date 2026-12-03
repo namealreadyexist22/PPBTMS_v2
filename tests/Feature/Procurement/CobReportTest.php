@@ -101,33 +101,31 @@ class CobReportTest extends TestCase
         return app(\App\Services\Procurement\BudgetProposalService::class);
     }
 
-    public function test_budget_lines_count_once_the_proposal_is_submitted_and_the_evaluator_codes_it(): void
+    public function test_budget_lines_count_from_the_moment_they_are_written(): void
     {
         $this->budget->save($this->ppspd, 2027, FundGroup::Regular, '100000', User::factory()->create());
         [$ppmp, $pap, $staff] = $this->draft($this->research);
         $this->project($ppmp, $pap, ['estimated_budget' => '60000']);
-        $this->line($ppmp, $pap, 'TRV', '50000');
+        $this->line($ppmp, $pap, 'TRV', '50000');   // the proposal is still a draft
         $proposal = $pap->budgetPap->proposal;
         $this->assertSame($this->ppspd->id, $proposal->department_id);
         $pap->budgetPap->update(['code' => null]);   // no code until the evaluator gives it
         $pap->refresh();
 
-        // A draft proposal's lines hold no budget: the PPMP (60,000) submits
-        $this->assertSame(6000000, $this->budget->checkPpmp($ppmp->fresh())->first()['mine']);
-        $this->ppmps->submit($ppmp->fresh(), $staff);
+        // The draft proposal's 50,000 already counts: the PPMP's 60,000 does not fit (110,000 > 100,000)
+        $rows = $this->budget->checkPpmp($ppmp->fresh());
+        $this->assertSame([6000000, 5000000], [$rows->first()['mine'], $rows->first()['others']]);
+        $this->refused(fn () => $this->ppmps->submit($ppmp->fresh(), $staff), 'over by ₱10,000.00');
 
-        // Submitting the proposal: 60,000 procured + 50,000 travel > 100,000
-        try {
-            $this->proposals()->submit($proposal, $staff);
-            $this->fail('Expected the budget check to refuse.');
-        } catch (ProcurementException $e) {
-            $this->assertStringContainsString('over by ₱10,000.00', $e->getMessage());
-        }
-        $this->assertSame(\App\Enums\BudgetProposalStatus::Draft, $proposal->fresh()->status);
-
+        // Lowered to 40,000: the PPMP submits, and so does the proposal
         $pap->budgetPap->budgetLines()->sole()->update(['amount' => '40000']);
+        $this->ppmps->submit($ppmp->fresh(), $staff);
         $this->proposals()->submit($proposal->fresh(), $staff);
         $this->assertSame(10000000, $this->budget->usedCents(\App\Models\Procurement\BudgetAllocation::sole()));
+
+        // The proposal page shows what is left
+        $staff->givePermissionTo(Permission::findOrCreate('manage budget proposals'));
+        $this->actingAs($staff)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('Department budget left')->assertSee('₱ 0.00');
 
         // Locked once submitted; a PAP used by a PPMP cannot be removed
         $this->refused(fn () => $this->line($ppmp, $pap, 'TRN', '1000'), 'submitted');
@@ -306,6 +304,79 @@ class CobReportTest extends TestCase
             ->assertSee('1,064,425')->assertSee('4,257,700')->getContent();
         $this->assertMatchesRegularExpression('/<td rowspan="2"[^>]*>Performing SRA Committee Chairmanship<\/td>/', $html);
         $this->assertMatchesRegularExpression('/<td rowspan="4">Administrative Management<\/td>/', $html);
+    }
+
+    public function test_projects_linked_to_an_indicator_fill_its_physical_targets(): void
+    {
+        [$ppmp, $ict, $staff] = $this->draft($this->mis, 'ICT Infrastructure Management');
+        $budgetPap = $ict->budgetPap;
+        $this->proposals()->savePerformance($budgetPap, [
+            ['description' => 'Maintenance of systems', 'indicator' => 'No. of systems maintained', 'target_type' => 'maintained', 'q1' => '8', 'q2' => '8', 'q3' => '8', 'q4' => '8', 'total' => '8'],
+            ['description' => 'Digitalization of ORG', 'indicator' => 'No. of desktop computers deployed'],
+        ]);
+        [$maintained, $digital] = $budgetPap->indicators()->get()->all();
+        $this->assertTrue($maintained->isMaintained());
+
+        // 10 desktops ending in May (Q2), 5 laptops ending in November (Q4), both toward "Digitalization"
+        $desktops = $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Desktop', 'quantity' => 10, 'unit_cost' => '50000', 'proc_start' => '2027-04-01', 'proc_end' => '2027-05-01', 'budget_pap_indicator_id' => $digital->id]);
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Laptop', 'quantity' => 5, 'unit_cost' => '80000', 'proc_start' => '2027-10-01', 'proc_end' => '2027-11-01', 'budget_pap_indicator_id' => $digital->id]);
+        $this->assertSame($digital->id, $desktops->budget_pap_indicator_id);
+
+        // Saving the targets again keeps the indicators (and the projects' links)
+        $this->proposals()->savePerformance($budgetPap, $budgetPap->indicators()->get()->map(fn ($i) => $i->only(['id', 'description', 'indicator', 'target_type', 'q1', 'q2', 'q3', 'q4', 'total']))->all());
+        $this->assertSame([$maintained->id, $digital->id], $budgetPap->indicators()->pluck('id')->all());
+        $this->assertSame($digital->id, $desktops->fresh()->budget_pap_indicator_id);
+
+        // Form A: Q2 10, Q4 5, total 15; the maintained one stays as typed (8 each quarter, 8 in all)
+        $row = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0]['sections'][0]['paps'][0];
+        $this->assertSame([null, '10', null, '5', '15'], array_values($row['indicators'][1]->only(['q1', 'q2', 'q3', 'q4', 'total'])));
+        $this->assertSame(['8', '8', '8', '8', '8'], array_values($row['indicators'][0]->only(['q1', 'q2', 'q3', 'q4', 'total'])));
+
+        // Maintained and linked: the level, not the sum
+        $digital->update(['target_type' => 'maintained']);
+        $row = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0]['sections'][0]['paps'][0];
+        $this->assertSame('10', $row['indicators'][1]->total);
+
+        // The Performance Targets page shows where they come from
+        $staff->givePermissionTo(Permission::findOrCreate('manage budget proposals'));
+        $this->actingAs($staff)->get(route('procurement.budget-proposals.performance', [$budgetPap->proposal, $budgetPap]))->assertOk()
+            ->assertSee('From 2 PPMP projects')->assertSee('Desktop (10, Q2)');
+
+        // Only an indicator of the project's own PAP; moved to another PAP, it is unlinked
+        $otherPap = $this->ppmps->addPap($ppmp, $this->ppmps->suggestPapCode($ppmp), 'Systems Development');
+        $this->proposals()->savePerformance($otherPap->budgetPap, [['indicator' => 'No. of systems developed']]);
+        $this->refused(fn () => $this->ppmps->updateItem($desktops->fresh(), ['budget_pap_indicator_id' => $otherPap->budgetPap->indicators()->value('id')]), 'performance indicator');
+        $this->ppmps->updateItem($desktops->fresh(), ['ppmp_pap_id' => $otherPap->id]);
+        $this->assertNull($desktops->fresh()->budget_pap_indicator_id);
+
+        // Removing an indicator unlinks its projects
+        $this->proposals()->savePerformance($budgetPap, [['id' => $maintained->id, 'indicator' => 'No. of systems maintained']]);
+        $this->assertSame(0, \App\Models\Procurement\PpmpItem::whereNotNull('budget_pap_indicator_id')->count());
+    }
+
+    public function test_form_a_budget_is_per_pap_in_the_quarter_its_projects_end(): void
+    {
+        [$ppmp, $admin] = $this->draft($this->research, 'Administrative Management');
+        $this->line($ppmp, $admin, 'TRV', '100000.10');   // no date: spread evenly, the rest to Q4
+        $ict = $this->ppmps->addPap($ppmp, $this->ppmps->suggestPapCode($ppmp), 'ICT Equipment');
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Server', 'estimated_budget' => '300000', 'proc_start' => '2027-04-01', 'proc_end' => '2027-05-01']);
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Printer', 'estimated_budget' => '120000', 'proc_start' => '2027-10-01', 'proc_end' => '2027-12-01']);
+        // Procured early (EPA), its activity ending before the fiscal year: Q1
+        $this->project($ppmp, $ict, ['description' => 'Toner', 'estimated_budget' => '50000', 'proc_start' => '2026-11-01', 'proc_end' => '2026-12-01']);
+
+        $block = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0];
+        [$adminRow, $ictRow] = $block['sections'][0]['paps'];
+        $this->assertSame([2500002, 2500002, 2500002, 2500004], $adminRow['quarters']);
+        $this->assertSame([5000000, 30000000, 0, 12000000], $ictRow['quarters']);
+        $this->assertSame([7500002, 32500002, 2500002, 14500004], $block['totals']['quarters']);
+
+        // Each PAP prints its own budget, beside its own indicators
+        $officer = User::factory()->create();
+        $officer->givePermissionTo(Permission::findOrCreate('manage budget'));
+        $this->actingAs($officer)->get(route('procurement.budget.cob.proposal', [$this->ppspd, 'fy' => 2027, 'drafts' => 1, 'show' => 'performance']))
+            ->assertOk()
+            ->assertSeeInOrder(['Administrative Management', '25,000.02', '25,000.04', '100,000.10', 'ICT Equipment', '50,000', '300,000', '120,000', '470,000'])
+            ->assertSeeInOrder(['75,000.02', '325,000.02', '25,000.02', '145,000.04', '570,000.10']);
     }
 
     public function test_signatories_print_from_settings_and_the_department(): void

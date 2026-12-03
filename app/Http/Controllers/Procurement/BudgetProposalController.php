@@ -62,6 +62,9 @@ class BudgetProposalController extends Controller
                 'canOpen'    => $proposals->has($d->id) || $user->hasRole('Super Admin') || in_array((int) $user->office_id, $d->departmentOfficeIds(), true),
             ]),
             'canEvaluate' => $this->proposals->canEvaluate($user),
+            // The year's budget call; outside it no proposal can be started
+            'period'      => $this->proposals->period($fiscalYear),
+            'canStart'    => $this->proposals->closedMessage($fiscalYear) === null,
         ]);
     }
 
@@ -76,6 +79,10 @@ class BudgetProposalController extends Controller
         $existing = BudgetProposal::where('department_id', $department->id)->where('fiscal_year', $data['fiscal_year'])->first();
         if (! $existing && ! $user->hasRole('Super Admin') && ! in_array((int) $user->office_id, $department->departmentOfficeIds(), true)) {
             $this->deny($request, "Only {$department->shortName()} can start its Budget Proposal.");
+        }
+        // Started only within the year's budget call
+        if (! $existing && ($message = $this->proposals->closedMessage((int) $data['fiscal_year']))) {
+            return response()->json(['status' => 'error', 'message' => $message], 422);
         }
 
         $proposal = $existing ?? $this->proposals->forDepartment($department, (int) $data['fiscal_year'], $user);
@@ -107,7 +114,10 @@ class BudgetProposalController extends Controller
             'offices'      => collect($units)->filter(fn ($u) => $u['office']->code || $papsByOffice->has($u['office']->id))->values(),
             'papsByOffice' => $papsByOffice,
             'planned'      => $planned,
-            'myOffices'    => $proposal->status->isEditable() ? $this->proposals->officesFor($proposal, $user) : collect(),
+            'myOffices'    => $this->proposals->isWritable($proposal) ? $this->proposals->officesFor($proposal, $user) : collect(),
+            'editable'     => $this->proposals->isWritable($proposal),
+            // The year's budget call: shown with the days left, or why it is locked
+            'period'       => $this->proposals->period($proposal->fiscal_year),
             'canEditPap'   => fn (BudgetPap $pap) => $this->proposals->canEditPap($pap->setRelation('proposal', $proposal), $user),
             'canSubmit'    => $this->proposals->canSubmit($proposal, $user),
             'canEvaluate'  => $canEvaluate,
@@ -119,6 +129,7 @@ class BudgetProposalController extends Controller
             'submitters'   => app(CobSignatoryService::class)->submitters($department),
             'users'        => User::where('is_activated', true)->orderBy('fname')->orderBy('lname')->get(['id', 'fullname', 'designation']),
             'lineTotal'    => $proposal->paps->flatMap->budgetLines->sum(fn ($l) => Money::toCents($l->amount)),
+            'budgetRows'   => $this->budgetRows($proposal),
         ]);
     }
 
@@ -191,9 +202,19 @@ class BudgetProposalController extends Controller
         $user = $this->authorizeView($request, $proposal);
         $pap = $this->papOf($proposal, $pap)->load(['indicators', 'office']);
 
+        // Targets from the PPMP projects linked to each indicator (the office's latest PPMP, whatever its status)
+        $projects = app(\App\Services\Procurement\CobReportService::class)
+            ->itemsByPap([$pap->office_id], $proposal->fiscal_year, drafts: true)->get($pap->id, collect());
+        $linked = $pap->indicators->mapWithKeys(function ($indicator) use ($projects, $proposal) {
+            $mine = $projects->where('budget_pap_indicator_id', $indicator->id)->values();
+
+            return $mine->isEmpty() ? [] : [$indicator->id => ['targets' => $indicator->targetsFrom($mine, $proposal->fiscal_year), 'projects' => $mine]];
+        });
+
         return view('procurement.budget_proposals.performance', [
             'proposal' => $proposal->load('department'),
             'pap'      => $pap,
+            'linked'   => $linked,
             // To go to another PAP of the same office, with how many indicators each has
             'paps'     => $proposal->paps()->where('office_id', $pap->office_id)->withCount('indicators')->get(),
             'canEdit'  => $this->proposals->canEditPap($pap, $user),
@@ -207,6 +228,8 @@ class BudgetProposalController extends Controller
         $this->assertCanEditPap($request, $pap, $user);
         $data = $this->validateJson($request, [
             'indicators'               => ['nullable', 'array', 'max:100'],
+            'indicators.*.id'          => ['nullable', 'integer'],
+            'indicators.*.target_type' => ['nullable', 'in:' . \App\Models\Procurement\BudgetPapIndicator::CUMULATIVE . ',' . \App\Models\Procurement\BudgetPapIndicator::MAINTAINED],
             'indicators.*.description' => ['nullable', 'string', 'max:3000'],
             'indicators.*.indicator'   => ['nullable', 'string', 'max:500'],
             'indicators.*.q1'          => ['nullable', 'string', 'max:30'],
@@ -248,6 +271,8 @@ class BudgetProposalController extends Controller
             'locations'      => $activeOr(Location::class, $line?->location_id)->orderBy('name')->get(),
             'fundSources'    => $fundSources,
             'defaultFundId'  => $line?->fund_source_id ?? $fundSources->first()?->id,
+            // Left before this line (an edited line's own amount added back); null: no allocation set
+            'budgetLeft'     => ($row = $this->budgetRows($proposal)->first()) ? $row['remaining'] + ($line ? Money::toCents($line->amount) : 0) : null,
         ]);
     }
 
@@ -362,6 +387,20 @@ class BudgetProposalController extends Controller
 
     // ----- Helpers -----
 
+    /** The department's allocations for the year: [['fund', 'amount', 'used', 'remaining'], ...] in centavos (PPMPs and budget lines). */
+    protected function budgetRows(BudgetProposal $proposal): \Illuminate\Support\Collection
+    {
+        $budget = app(\App\Services\Procurement\BudgetAllocationService::class);
+
+        return \App\Models\Procurement\BudgetAllocation::where('department_id', $proposal->department_id)->where('fiscal_year', $proposal->fiscal_year)->get()
+            ->map(function ($allocation) use ($budget, $proposal) {
+                $amount = Money::toCents((string) $allocation->setRelation('department', $proposal->department)->amount);
+                $used = $budget->usedCents($allocation);
+
+                return ['fund' => $allocation->fund_group, 'amount' => $amount, 'used' => $used, 'remaining' => $amount - $used];
+            });
+    }
+
     protected function papOf(BudgetProposal $proposal, int $id): BudgetPap
     {
         return $proposal->paps()->with('office')->findOrFail($id)->setRelation('proposal', $proposal);
@@ -399,9 +438,11 @@ class BudgetProposalController extends Controller
     protected function assertCanEditPap(Request $request, BudgetPap $pap, User $user): void
     {
         if (! $this->proposals->canEditPap($pap, $user)) {
-            $this->deny($request, $pap->proposal->status->isEditable()
-                ? "Only {$pap->office->shortName()} can change its PAP."
-                : "The Budget Proposal is {$pap->proposal->status->value}; it can no longer be changed.");
+            $this->deny($request, match (true) {
+                ! $pap->proposal->status->isEditable() => "The Budget Proposal is {$pap->proposal->status->value}; it can no longer be changed.",
+                ! $this->proposals->isWritable($pap->proposal) => $this->proposals->closedMessage($pap->proposal->fiscal_year) . ' Ask the budget office to extend it.',
+                default => "Only {$pap->office->shortName()} can change its PAP.",
+            });
         }
     }
 

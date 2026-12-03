@@ -217,6 +217,23 @@
                     {{-- 4. Corporate Operating Budget: Form B column (MOOE) or Form C details (CO), and where the budget is spent --}}
                     <small class="text-uppercase fw-bold text-secondary d-block mb-2" style="font-size: 0.72rem;">Budget Proposal (COB)</small>
                     <div class="row g-3 mb-3">
+                        {{-- Form A: the indicator of the PAP this project counts toward; its quantity becomes that indicator's
+                             physical target in the quarter the procurement activity ends --}}
+                        <div class="col-md-12">
+                            <label class="form-label small fw-semibold text-muted mb-1">Performance Indicator <span class="fw-normal">(Performance Contract, optional)</span></label>
+                            <select name="budget_pap_indicator_id" class="form-select form-select-sm" id="indicator_select">
+                                <option value="">— Not counted toward an indicator —</option>
+                                @foreach ($paps as $pap)
+                                    @foreach ($pap->budgetPap?->indicators ?? [] as $indicator)
+                                        <option value="{{ $indicator->id }}" data-pap="{{ $pap->id }}" @selected(($item->budget_pap_indicator_id ?? null) == $indicator->id)>
+                                            {{ \Illuminate\Support\Str::limit($indicator->indicator, 110) }}{{ $indicator->isMaintained() ? ' (maintained)' : '' }}
+                                        </option>
+                                    @endforeach
+                                @endforeach
+                            </select>
+                            <div class="invalid-feedback"></div>
+                            <div class="form-text" id="indicator_help">Its quantity becomes the indicator's physical target in the quarter the procurement activity ends. Indicators are written on the PAP's Performance Targets page of the Budget Proposal.</div>
+                        </div>
                         <div class="col-md-7" id="expense_class_group">
                             <label class="form-label small fw-semibold text-muted mb-1">Expense Class <span class="fw-normal">(Details of MOOE column)</span></label>
                             <select name="expense_class_id" class="form-select form-select-sm">
@@ -406,6 +423,24 @@
         allotment.addEventListener('change', syncCobFields);
         price.addEventListener('input', syncCobFields);
         typeSelect.addEventListener('change', syncCobFields);
+
+        // Performance indicators: only the chosen PAP's; one of another PAP is cleared
+        const papSelect = form.querySelector('[name="ppmp_pap_id"]');
+        const indicatorSelect = document.getElementById('indicator_select');
+        function syncIndicators() {
+            let any = false;
+            indicatorSelect.querySelectorAll('option[data-pap]').forEach((opt) => {
+                const mine = opt.dataset.pap === papSelect.value;
+                opt.hidden = !mine;
+                opt.disabled = !mine;
+                any = any || mine;
+            });
+            if (indicatorSelect.selectedOptions[0]?.disabled) indicatorSelect.value = '';
+            indicatorSelect.disabled = !any;
+            indicatorSelect.options[0].textContent = any ? '— Not counted toward an indicator —' : '— This PAP has no performance indicators yet —';
+        }
+        papSelect.addEventListener('change', syncIndicators);
+        syncIndicators();
 
         // Budget left for this PPMP per fund (COB / SIDA), from the tightest allocation above the office
         const budgetBase = @json($budgetBase);
