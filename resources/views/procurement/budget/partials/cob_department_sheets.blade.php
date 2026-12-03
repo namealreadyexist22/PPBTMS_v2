@@ -8,8 +8,6 @@
     $sub = fn (int $cents) => $cents === 0 ? '-' : number_format($cents / 100, $cents % 100 ? 2 : 0);
     $qty = fn ($q) => $q === null ? '' : rtrim(rtrim(number_format((float) $q, 2), '0'), '.');
     $deptName = $department->name;
-    // Budget per quarter: the total spread evenly; what does not divide goes to Q4
-    $quarters = function (int $cents) { $q = intdiv($cents, 4); return [$q, $q, $q, $cents - 3 * $q]; };
     $classCols = $expenseColumns->pluck('id')->all();
     if ($hasUnclassified) { $classCols[] = 0; }
     $classLabel = fn ($id) => $id === 0 ? 'Unclassified MOOE' : $expenseColumns->firstWhere('id', $id)->name;
@@ -59,7 +57,8 @@
         </div>
     @endif
 
-    {{-- ===== Form A: Performance Contract — indicators with quarterly physical targets, budget per quarter ===== --}}
+    {{-- ===== Form A: Performance Contract — each PAP's indicators with quarterly physical targets, and its budget per quarter
+         (PPMP projects in the quarter their procurement activity ends; budget lines spread evenly) ===== --}}
     @if (in_array($show, ['all', 'performance'], true))
         <div class="sheet">
             <div class="form-tag">Form A</div>
@@ -102,13 +101,12 @@
                                         ];
                                     }
                                 }
-                                $budget = $quarters($block['totals']['total']);
                             @endphp
                             <tr class="division"><td colspan="13">{{ $block['office']?->name ?? $deptName }}</td></tr>
-                            @foreach ($lines as $n => $line)
+                            @foreach ($lines as $line)
                                 <tr>
                                     @if (isset($line['section']))
-                                        <td colspan="8" class="name" style="background: #bdd7ee; font-weight: bold;">{{ $line['section']['letter'] }}. {{ $line['section']['office']->name }}</td>
+                                        <td colspan="13" class="name" style="background: #bdd7ee; font-weight: bold;">{{ $line['section']['letter'] }}. {{ $line['section']['office']->name }}</td>
                                     @else
                                         @php $ind = $line['indicator']; @endphp
                                         @if ($line['first'])
@@ -119,24 +117,24 @@
                                         @endif
                                         <td>{{ $ind?->indicator }}</td>
                                         @foreach (['q1', 'q2', 'q3', 'q4', 'total'] as $q)<td class="c">{{ $ind?->$q }}</td>@endforeach
-                                    @endif
-                                    {{-- The block's budget, spread over its rows --}}
-                                    @if ($n === 0)
-                                        @foreach ($budget as $cents)<td class="r" rowspan="{{ count($lines) }}">{{ $amt($cents) }}</td>@endforeach
-                                        <td class="r" rowspan="{{ count($lines) }}"><strong>{{ $amt($block['totals']['total']) }}</strong></td>
+                                        {{-- The PAP's own budget, over its indicator rows --}}
+                                        @if ($line['first'])
+                                            @foreach ($line['pap']['quarters'] as $cents)<td class="r" rowspan="{{ $line['span'] }}">{{ $amt($cents) }}</td>@endforeach
+                                            <td class="r" rowspan="{{ $line['span'] }}"><strong>{{ $amt($line['pap']['co'] + $line['pap']['mooe']) }}</strong></td>
+                                        @endif
                                     @endif
                                 </tr>
                             @endforeach
                             <tr class="subtotal">
                                 <td colspan="8" class="label">{{ count($blocks) > 1 ? 'Subtotal-' . $blockLabel($block['office']) : '' }}</td>
-                                @foreach ($budget as $cents)<td class="r">{{ $sub($cents) }}</td>@endforeach
+                                @foreach ($block['totals']['quarters'] as $cents)<td class="r">{{ $sub($cents) }}</td>@endforeach
                                 <td class="r">{{ $sub($block['totals']['total']) }}</td>
                             </tr>
                         @endforeach
                         @if (count($blocks) > 1)
                             <tr class="total">
                                 <td colspan="8">GRAND TOTAL</td>
-                                @foreach ($quarters($totals['total']) as $cents)<td class="r">{{ $sub($cents) }}</td>@endforeach
+                                @foreach ($totals['quarters'] as $cents)<td class="r">{{ $sub($cents) }}</td>@endforeach
                                 <td class="r">{{ $sub($totals['total']) }}</td>
                             </tr>
                         @endif

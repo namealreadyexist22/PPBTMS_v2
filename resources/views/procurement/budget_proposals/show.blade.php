@@ -4,7 +4,7 @@
 @php
     use App\Enums\BudgetProposalStatus;
     $peso = fn ($cents) => number_format($cents / 100, 2);
-    $editable = $proposal->status->isEditable();
+    // $editable: draft or returned, and within the year's budget call (a returned one any time)
     $myOfficeIds = $myOffices->pluck('id')->all();
 @endphp
 
@@ -14,6 +14,9 @@
 
 {{-- Swapped in place after each change (no full reload) --}}
 <div id="proposal_view">
+@if ($period && $proposal->status->isEditable())
+    @include('procurement.budget_proposals.partials.period', ['period' => $period, 'returned' => $proposal->status === BudgetProposalStatus::Returned])
+@endif
 <div class="card border-0 shadow-sm mb-3" style="border-radius: 12px; overflow: hidden;">
     <div class="card-body p-4">
         <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">

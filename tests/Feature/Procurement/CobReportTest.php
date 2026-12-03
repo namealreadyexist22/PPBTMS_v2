@@ -306,6 +306,79 @@ class CobReportTest extends TestCase
         $this->assertMatchesRegularExpression('/<td rowspan="4">Administrative Management<\/td>/', $html);
     }
 
+    public function test_projects_linked_to_an_indicator_fill_its_physical_targets(): void
+    {
+        [$ppmp, $ict, $staff] = $this->draft($this->mis, 'ICT Infrastructure Management');
+        $budgetPap = $ict->budgetPap;
+        $this->proposals()->savePerformance($budgetPap, [
+            ['description' => 'Maintenance of systems', 'indicator' => 'No. of systems maintained', 'target_type' => 'maintained', 'q1' => '8', 'q2' => '8', 'q3' => '8', 'q4' => '8', 'total' => '8'],
+            ['description' => 'Digitalization of ORG', 'indicator' => 'No. of desktop computers deployed'],
+        ]);
+        [$maintained, $digital] = $budgetPap->indicators()->get()->all();
+        $this->assertTrue($maintained->isMaintained());
+
+        // 10 desktops ending in May (Q2), 5 laptops ending in November (Q4), both toward "Digitalization"
+        $desktops = $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Desktop', 'quantity' => 10, 'unit_cost' => '50000', 'proc_start' => '2027-04-01', 'proc_end' => '2027-05-01', 'budget_pap_indicator_id' => $digital->id]);
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Laptop', 'quantity' => 5, 'unit_cost' => '80000', 'proc_start' => '2027-10-01', 'proc_end' => '2027-11-01', 'budget_pap_indicator_id' => $digital->id]);
+        $this->assertSame($digital->id, $desktops->budget_pap_indicator_id);
+
+        // Saving the targets again keeps the indicators (and the projects' links)
+        $this->proposals()->savePerformance($budgetPap, $budgetPap->indicators()->get()->map(fn ($i) => $i->only(['id', 'description', 'indicator', 'target_type', 'q1', 'q2', 'q3', 'q4', 'total']))->all());
+        $this->assertSame([$maintained->id, $digital->id], $budgetPap->indicators()->pluck('id')->all());
+        $this->assertSame($digital->id, $desktops->fresh()->budget_pap_indicator_id);
+
+        // Form A: Q2 10, Q4 5, total 15; the maintained one stays as typed (8 each quarter, 8 in all)
+        $row = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0]['sections'][0]['paps'][0];
+        $this->assertSame([null, '10', null, '5', '15'], array_values($row['indicators'][1]->only(['q1', 'q2', 'q3', 'q4', 'total'])));
+        $this->assertSame(['8', '8', '8', '8', '8'], array_values($row['indicators'][0]->only(['q1', 'q2', 'q3', 'q4', 'total'])));
+
+        // Maintained and linked: the level, not the sum
+        $digital->update(['target_type' => 'maintained']);
+        $row = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0]['sections'][0]['paps'][0];
+        $this->assertSame('10', $row['indicators'][1]->total);
+
+        // The Performance Targets page shows where they come from
+        $staff->givePermissionTo(Permission::findOrCreate('manage budget proposals'));
+        $this->actingAs($staff)->get(route('procurement.budget-proposals.performance', [$budgetPap->proposal, $budgetPap]))->assertOk()
+            ->assertSee('From 2 PPMP projects')->assertSee('Desktop (10, Q2)');
+
+        // Only an indicator of the project's own PAP; moved to another PAP, it is unlinked
+        $otherPap = $this->ppmps->addPap($ppmp, $this->ppmps->suggestPapCode($ppmp), 'Systems Development');
+        $this->proposals()->savePerformance($otherPap->budgetPap, [['indicator' => 'No. of systems developed']]);
+        $this->refused(fn () => $this->ppmps->updateItem($desktops->fresh(), ['budget_pap_indicator_id' => $otherPap->budgetPap->indicators()->value('id')]), 'performance indicator');
+        $this->ppmps->updateItem($desktops->fresh(), ['ppmp_pap_id' => $otherPap->id]);
+        $this->assertNull($desktops->fresh()->budget_pap_indicator_id);
+
+        // Removing an indicator unlinks its projects
+        $this->proposals()->savePerformance($budgetPap, [['id' => $maintained->id, 'indicator' => 'No. of systems maintained']]);
+        $this->assertSame(0, \App\Models\Procurement\PpmpItem::whereNotNull('budget_pap_indicator_id')->count());
+    }
+
+    public function test_form_a_budget_is_per_pap_in_the_quarter_its_projects_end(): void
+    {
+        [$ppmp, $admin] = $this->draft($this->research, 'Administrative Management');
+        $this->line($ppmp, $admin, 'TRV', '100000.10');   // no date: spread evenly, the rest to Q4
+        $ict = $this->ppmps->addPap($ppmp, $this->ppmps->suggestPapCode($ppmp), 'ICT Equipment');
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Server', 'estimated_budget' => '300000', 'proc_start' => '2027-04-01', 'proc_end' => '2027-05-01']);
+        $this->project($ppmp, $ict, ['allotment_class' => 'co', 'description' => 'Printer', 'estimated_budget' => '120000', 'proc_start' => '2027-10-01', 'proc_end' => '2027-12-01']);
+        // Procured early (EPA), its activity ending before the fiscal year: Q1
+        $this->project($ppmp, $ict, ['description' => 'Toner', 'estimated_budget' => '50000', 'proc_start' => '2026-11-01', 'proc_end' => '2026-12-01']);
+
+        $block = $this->reports->proposal($this->ppspd, 2027, drafts: true)['blocks'][0];
+        [$adminRow, $ictRow] = $block['sections'][0]['paps'];
+        $this->assertSame([2500002, 2500002, 2500002, 2500004], $adminRow['quarters']);
+        $this->assertSame([5000000, 30000000, 0, 12000000], $ictRow['quarters']);
+        $this->assertSame([7500002, 32500002, 2500002, 14500004], $block['totals']['quarters']);
+
+        // Each PAP prints its own budget, beside its own indicators
+        $officer = User::factory()->create();
+        $officer->givePermissionTo(Permission::findOrCreate('manage budget'));
+        $this->actingAs($officer)->get(route('procurement.budget.cob.proposal', [$this->ppspd, 'fy' => 2027, 'drafts' => 1, 'show' => 'performance']))
+            ->assertOk()
+            ->assertSeeInOrder(['Administrative Management', '25,000.02', '25,000.04', '100,000.10', 'ICT Equipment', '50,000', '300,000', '120,000', '470,000'])
+            ->assertSeeInOrder(['75,000.02', '325,000.02', '25,000.02', '145,000.04', '570,000.10']);
+    }
+
     public function test_signatories_print_from_settings_and_the_department(): void
     {
         $admin = User::factory()->create();

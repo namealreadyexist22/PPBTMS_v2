@@ -18,6 +18,7 @@ use App\Models\Procurement\Bidding;
 use App\Models\Procurement\BudgetProposal;
 use App\Models\Procurement\Office;
 use App\Models\Procurement\Ppmp;
+use App\Models\Procurement\BudgetProposalPeriod;
 use App\Models\Procurement\PpmpAmendmentPeriod;
 use App\Models\Procurement\PpmpItem;
 use App\Models\Procurement\PurchaseRequest;
@@ -154,8 +155,35 @@ class DashboardService
         }
 
         if ($can(BudgetProposalService::EVALUATE_PERMISSION)) {
-            $add('Budget proposals to evaluate', BudgetProposal::where('fiscal_year', $year)
-                ->where('status', BudgetProposalStatus::Submitted)->count(), route('procurement.budget-proposals.index'), 'warning');
+            // Any fiscal year: proposals are written and evaluated the year before
+            $waiting = BudgetProposal::where('status', BudgetProposalStatus::Submitted);
+            $add('Budget proposals to evaluate', (clone $waiting)->count(),
+                route('procurement.budget-proposals.index', ['fy' => (clone $waiting)->min('fiscal_year') ?? now()->year + 1]), 'warning');
+        }
+
+        // Budget calls open now (for next year's proposals, whatever year the dashboard shows)
+        foreach ($this->openBudgetCalls() as $period) {
+            $fy = $period->fiscal_year;
+            $tone = $period->daysLeft() <= 7 ? 'danger' : 'warning';
+            $left = $period->daysLeft() === 1 ? 'due today' : $period->daysLeft() . ' days left';
+
+            // The user's department, while its proposal is not submitted yet
+            if ($can(BudgetProposalService::MANAGE_PERMISSION) && ($department = $user->office?->budgetOwner())) {
+                $proposal = BudgetProposal::where('department_id', $department->id)->where('fiscal_year', $fy)->first();
+                if (! $proposal || $proposal->status === BudgetProposalStatus::Draft) {
+                    $add("Submit the FY {$fy} Budget Proposal of {$department->shortName()} · {$left}", 1,
+                        $proposal ? route('procurement.budget-proposals.show', $proposal) : route('procurement.budget-proposals.index', ['fy' => $fy]), $tone);
+                }
+            }
+
+            // The budget office and the evaluators: departments that have not submitted
+            if ($can('manage budget') || $can(BudgetProposalService::EVALUATE_PERMISSION)) {
+                $submitted = BudgetProposal::where('fiscal_year', $fy)
+                    ->whereIn('status', [BudgetProposalStatus::Submitted, BudgetProposalStatus::Evaluated])->pluck('department_id');
+                $add("Departments yet to submit FY {$fy} Budget Proposals · {$left}",
+                    Office::active()->where('type', 'department')->whereNotIn('id', $submitted)->count(),
+                    route('procurement.budget-proposals.index', ['fy' => $fy]), $tone);
+            }
         }
 
         if ($can('manage requests')) {
@@ -252,7 +280,22 @@ class DashboardService
             $rows->push(['label' => 'PPMP amendment period closes', 'at' => $period->closes_on->endOfDay(), 'url' => route('procurement.ppmp.index')]);
         }
 
+        if ($can(BudgetProposalService::MANAGE_PERMISSION) || $can('manage budget') || $can(BudgetProposalService::EVALUATE_PERMISSION)) {
+            foreach ($this->openBudgetCalls() as $period) {
+                if ($period->closes_on->lte($until)) {
+                    $rows->push(['label' => "FY {$period->fiscal_year} Budget Proposal deadline", 'at' => $period->closes_on->copy()->endOfDay(),
+                        'url' => route('procurement.budget-proposals.index', ['fy' => $period->fiscal_year])]);
+                }
+            }
+        }
+
         return $rows->sortBy('at')->take(6)->values();
+    }
+
+    /** Budget calls open today, any fiscal year (proposals are written the year before) */
+    private function openBudgetCalls(): Collection
+    {
+        return BudgetProposalPeriod::whereDate('opens_on', '<=', today())->whereDate('closes_on', '>=', today())->orderBy('closes_on')->get();
     }
 
     /** The latest steps on the status trails of PRs / JRs the user can see. */

@@ -58,6 +58,8 @@ class StorePpmpItemRequest extends FormRequest
         return [
             'id'                   => ['nullable', 'integer'],
             'ppmp_pap_id'          => ['required', 'integer'],
+            // Form A: the PAP's performance indicator this project counts toward (checked against the PAP)
+            'budget_pap_indicator_id' => ['nullable', 'integer'],
             'item_id'              => ['nullable', 'integer', 'exists:items,id'],
             'description'          => ['required', 'string', 'max:2000'],
             'project_type'         => ['required', Rule::enum(ProjectType::class)],
@@ -123,6 +125,7 @@ class StorePpmpItemRequest extends FormRequest
     {
         return [
             'ppmp_pap_id'         => 'PAP',
+            'budget_pap_indicator_id' => 'performance indicator',
             'unit_cost'           => 'unit price',
             'quantity_size'       => 'specifications',
             'procurement_mode_id' => 'mode of procurement',

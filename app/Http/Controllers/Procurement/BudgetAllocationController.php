@@ -63,7 +63,40 @@ class BudgetAllocationController extends Controller
                 'ps'     => $rows->sum(fn ($r) => $r['personnel'] ? Money::toCents((string) $r['personnel']->amount) : 0),
             ],
             'amendmentPeriods' => \App\Models\Procurement\PpmpAmendmentPeriod::where('fiscal_year', $fiscalYear)->orderBy('opens_on')->get(),
+            'proposalPeriod'   => \App\Models\Procurement\BudgetProposalPeriod::forYear($fiscalYear),
         ]);
+    }
+
+    /** The year's budget call: when departments write and submit their Budget Proposals. Set again to extend it. */
+    public function storeProposalPeriod(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'fiscal_year' => ['required', 'integer', 'between:2000,2100'],
+            'opens_on'    => ['required', 'date'],
+            'closes_on'   => ['required', 'date', 'after_or_equal:opens_on'],
+        ], [], ['opens_on' => 'opening date', 'closes_on' => 'deadline']);
+
+        if ($validator->fails()) {
+            return response()->json(['status' => 'error', 'errors' => $validator->errors()], 422);
+        }
+
+        $data = $validator->validated();
+        $period = \App\Models\Procurement\BudgetProposalPeriod::updateOrCreate(
+            ['fiscal_year' => $data['fiscal_year']],
+            ['opens_on' => $data['opens_on'], 'closes_on' => $data['closes_on'], 'created_by' => $request->user()->id],
+        );
+        activity()->causedBy($request->user())->log("set the FY {$period->fiscal_year} Budget Proposal period ({$period->range()})");
+
+        return response()->json(['status' => 'success', 'message' => "FY {$period->fiscal_year} Budget Proposals: {$period->range()}."]);
+    }
+
+    public function destroyProposalPeriod(Request $request)
+    {
+        $period = \App\Models\Procurement\BudgetProposalPeriod::where('fiscal_year', $request->integer('fiscal_year'))->firstOrFail();
+        $period->delete();
+        activity()->causedBy($request->user())->log("removed the FY {$period->fiscal_year} Budget Proposal period ({$period->range()})");
+
+        return response()->json(['status' => 'success', 'message' => "FY {$period->fiscal_year} Budget Proposals are open with no deadline."]);
     }
 
     /** Open a PPMP amendment period for a fiscal year (e.g. "1st amendment", Mar 23 – Apr 23). */

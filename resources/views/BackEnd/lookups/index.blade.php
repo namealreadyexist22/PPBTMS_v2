@@ -1,8 +1,8 @@
 @extends('BackEnd.layouts.master')
 
 @section('content')
-{{-- Swapped in place after an add, edit or delete (no full reload) --}}
-<div id="lookup_view">
+{{-- Swapped in place after an add, edit or delete, and on a tab change (no full reload) --}}
+<div id="lookup_view" data-type="{{ $type }}" data-singular="{{ \Illuminate\Support\Str::singular($label) }}">
 <div class="card dt-modern-card border-0 shadow-sm" style="border-radius: 12px; overflow: hidden;">
     <div class="card-header bg-white pt-4 pb-0 px-4" style="border-bottom: 1px solid #f1f5f9;">
         <div class="d-flex align-items-center justify-content-between mb-3">
@@ -14,7 +14,7 @@
         <ul class="nav nav-tabs border-0">
             @foreach ($types as $key => $typeLabel)
                 <li class="nav-item">
-                    <a class="nav-link {{ $key === $type ? 'active fw-semibold' : 'text-muted' }}" href="{{ route('core.lookups.index', ['type' => $key]) }}">{{ $typeLabel }}</a>
+                    <a class="nav-link lookup-tab {{ $key === $type ? 'active fw-semibold' : 'text-muted' }}" href="{{ route('core.lookups.index', ['type' => $key]) }}">{{ $typeLabel }}</a>
                 </li>
             @endforeach
         </ul>
@@ -55,6 +55,8 @@
 </div>
 </div>{{-- #lookup_view --}}
 
+{{-- Its fields depend on the type: swapped with the table on a tab change --}}
+<div id="lookup_modal_wrap">
 <div class="modal fade" id="LOOKUP_MODAL" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <form class="modal-content border-0 shadow" id="form_lookup" novalidate>
@@ -146,16 +148,19 @@
         </form>
     </div>
 </div>
+</div>{{-- #lookup_modal_wrap --}}
 @endsection
 
 @push('script')
 <script type="text/javascript">
 document.addEventListener('DOMContentLoaded', function () {
     const csrf = '{{ csrf_token() }}';
-    const form = $('#form_lookup');
+    // The view and the modal are swapped on a tab change: always look them up fresh
+    const view = () => $('#lookup_view');
     const modal = () => bootstrap.Modal.getOrCreateInstance(document.getElementById('LOOKUP_MODAL'));
 
     function open(data) {
+        const form = $('#form_lookup');
         form.find('.is-invalid').removeClass('is-invalid');
         form.find('[name=id]').val(data.id || '');
         form.find('[name=code]').val(data.code || '');
@@ -166,28 +171,54 @@ document.addEventListener('DOMContentLoaded', function () {
         form.find('[name=restricted_fund_group]').val(data.rfund || '');
         form.find('[name=expense_class_id]').val(data.expense || '');
         form.find('[name=sort_order]').val(data.order ?? '');
-        $('#lookup_title').text(data.id ? 'Edit {{ \Illuminate\Support\Str::singular($label) }}' : 'Add {{ \Illuminate\Support\Str::singular($label) }}');
+        const singular = view().data('singular');
+        $('#lookup_title').text((data.id ? 'Edit ' : 'Add ') + singular);
         modal().show();
     }
 
-    // Reload just the table (and its counts), keeping the scroll position
-    function reloadTable() {
-        const view = $('#lookup_view').css({ opacity: .6, pointerEvents: 'none' });
-        $.get(window.location.href)
+    /**
+     * Load a lookup type's page and swap in its table (and, on a tab change, its modal),
+     * keeping the scroll position. Falls back to a normal page load if anything goes wrong.
+     */
+    function load(url, withModal) {
+        view().css({ opacity: .6, pointerEvents: 'none' });
+        return $.get(url)
             .done(function (html) {
-                const fresh = $('<div>').append($.parseHTML(html)).find('#lookup_view');
-                if (!fresh.length) { window.location.reload(); return; }
-                view.replaceWith(fresh);
+                const page = $('<div>').append($.parseHTML(html));
+                const fresh = page.find('#lookup_view');
+                if (!fresh.length) { window.location.assign(url); return; }
+                view().replaceWith(fresh);
+                if (withModal) {
+                    const old = bootstrap.Modal.getInstance(document.getElementById('LOOKUP_MODAL'));
+                    if (old) old.dispose();
+                    $('#lookup_modal_wrap').replaceWith(page.find('#lookup_modal_wrap'));
+                }
             })
-            .fail(() => window.location.reload())
-            .always(() => $('#lookup_view').css({ opacity: '', pointerEvents: '' }));
+            .fail(() => window.location.assign(url))
+            .always(() => view().css({ opacity: '', pointerEvents: '' }));
     }
+
+    // After an add, edit or delete: the same type again, for the new counts
+    function reloadTable() { load(window.location.href, false); }
+
+    // Switching type: no full page reload; the address bar follows, so back / refresh still work
+    $(document).on('click', '.lookup-tab', function (e) {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1 || $(this).hasClass('active')) {
+            if ($(this).hasClass('active')) e.preventDefault();
+            return;
+        }
+        e.preventDefault();
+        const url = this.href;
+        load(url, true).done(() => history.pushState({ lookups: true }, '', url));
+    });
+    window.addEventListener('popstate', () => load(window.location.href, true));
 
     $(document).on('click', '#btn_add', () => open({}));
     $(document).on('click', '.btn-edit', function () { open($(this).data()); });
 
-    form.on('submit', function (e) {
+    $(document).on('submit', '#form_lookup', function (e) {
         e.preventDefault();
+        const form = $(this);
         form.find('.is-invalid').removeClass('is-invalid');
         $.post('{{ route("core.lookups.store") }}', form.serialize() + '&_token=' + csrf + (form.find('[name=is_active]').is(':checked') ? '' : '&is_active=0'))
             .done(function (res) { toastr.success(res.message, 'Saved'); modal().hide(); reloadTable(); })
@@ -203,7 +234,7 @@ document.addEventListener('DOMContentLoaded', function () {
         Swal.fire({ title: 'Delete "' + $(this).data('name') + '"?', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Delete', reverseButtons: true })
             .then((r) => {
                 if (!r.isConfirmed) return;
-                $.ajax({ url: '{{ route("core.lookups.destroy") }}', type: 'POST', data: { _token: csrf, _method: 'DELETE', type: '{{ $type }}', id: id } })
+                $.ajax({ url: '{{ route("core.lookups.destroy") }}', type: 'POST', data: { _token: csrf, _method: 'DELETE', type: view().data('type'), id: id } })
                     .done((res) => { toastr.success(res.message, 'Deleted'); reloadTable(); })
                     .fail((xhr) => toastr.error(xhr.responseJSON?.message ?? 'Could not delete.', 'Error'));
             });

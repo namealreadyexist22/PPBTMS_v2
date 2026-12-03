@@ -166,7 +166,8 @@ class PpmpController extends Controller
             'modalName'    => 'PPMP_ITEM_MODAL',
             'ppmp'         => $ppmp,
             'item'         => $item,
-            'paps'         => $ppmp->paps,
+            // With their Budget Proposal performance indicators, for the project to count toward (Form A)
+            'paps'         => $ppmp->paps->load('budgetPap.indicators'),
             'selectedPap'  => $request->integer('pap_id') ?: null,
             'projectTypes' => ProjectType::cases(),
             'allotments'   => \App\Enums\AllotmentClass::cases(),

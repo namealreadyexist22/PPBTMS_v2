@@ -155,6 +155,9 @@ use Illuminate\Support\Facades\Route;
             Route::post('budget/personnel-services', [BudgetAllocationController::class, 'storePersonnelServices'])->name('budget.personnel-services');
             Route::post('budget/amendment-periods', [BudgetAllocationController::class, 'storeAmendmentPeriod'])->name('budget.amendment-periods.store');
             Route::delete('budget/amendment-periods', [BudgetAllocationController::class, 'destroyAmendmentPeriod'])->name('budget.amendment-periods.destroy');
+            // The budget call: when Budget Proposals are written and submitted
+            Route::post('budget/proposal-period', [BudgetAllocationController::class, 'storeProposalPeriod'])->name('budget.proposal-period.store');
+            Route::delete('budget/proposal-period', [BudgetAllocationController::class, 'destroyProposalPeriod'])->name('budget.proposal-period.destroy');
             // Corporate Operating Budget printouts
             Route::get('budget/cob/breakdown', [\App\Http\Controllers\Procurement\CobReportController::class, 'breakdown'])->name('budget.cob.breakdown');
             Route::get('budget/cob/organization', [\App\Http\Controllers\Procurement\CobReportController::class, 'organization'])->name('budget.cob.organization');

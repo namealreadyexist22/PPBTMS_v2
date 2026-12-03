@@ -6,6 +6,8 @@ use App\Enums\BudgetProposalStatus;
 use App\Exceptions\ProcurementException;
 use App\Models\Procurement\BudgetLine;
 use App\Models\Procurement\BudgetPap;
+use App\Models\Procurement\BudgetPapIndicator;
+use App\Models\Procurement\BudgetProposalPeriod;
 use App\Models\Procurement\BudgetProposal;
 use App\Models\Procurement\FundSource;
 use App\Models\Procurement\Office;
@@ -77,23 +79,37 @@ class BudgetProposalService
     }
 
     /**
-     * A PAP's Performance Contract entry (Form A): [['description', 'indicator', 'q1'..'q4', 'total'], ...],
-     * replacing what was there. A blank description continues the one above.
+     * A PAP's Performance Contract entry (Form A): [['id', 'description', 'indicator', 'target_type', 'q1'..'q4', 'total'], ...],
+     * replacing what was there. A blank description continues the one above. Rows keep their id, so the
+     * PPMP projects linked to an indicator stay linked; an indicator left out is removed and its projects unlinked.
      */
     public function savePerformance(BudgetPap $pap, array $indicators): BudgetPap
     {
         $this->assertEditable($pap->proposal);
 
         return DB::transaction(function () use ($pap, $indicators) {
-            $pap->indicators()->delete();
+            $existing = $pap->indicators()->get()->keyBy('id');
+            $kept = [];
 
             foreach (array_values($indicators) as $i => $row) {
                 $values = collect($row)->only(['description', 'indicator', 'q1', 'q2', 'q3', 'q4', 'total'])
                     ->map(fn ($v) => trim((string) $v) === '' ? null : trim((string) $v));
-                if ($values['indicator'] ?? null) {
-                    $pap->indicators()->create($values->all() + ['sort_order' => $i + 1]);
+                if (! ($values['indicator'] ?? null)) {
+                    continue;
                 }
+
+                $values['target_type'] = ($row['target_type'] ?? null) === BudgetPapIndicator::MAINTAINED ? BudgetPapIndicator::MAINTAINED : BudgetPapIndicator::CUMULATIVE;
+                $values['sort_order'] = $i + 1;
+                $indicator = $existing->get((int) ($row['id'] ?? 0));
+                if ($indicator) {
+                    $indicator->update($values->all());
+                } else {
+                    $indicator = $pap->indicators()->create($values->all());
+                }
+                $kept[] = $indicator->id;
             }
+
+            $pap->indicators()->whereKeyNot($kept)->delete();   // their projects are unlinked (null on delete)
 
             return $pap;
         });
@@ -253,14 +269,43 @@ class BudgetProposalService
     /** May the user change this PAP (its title, targets, budget lines)? Its office's staff, while editable. */
     public function canEditPap(BudgetPap $pap, User $user): bool
     {
-        return $pap->proposal->status->isEditable()
+        return $this->isWritable($pap->proposal)
             && ($user->hasRole('Super Admin') || (int) $user->office_id === (int) $pap->office_id);
     }
 
     /** May the user submit it? Anyone of the department (Super Admin too). */
     public function canSubmit(BudgetProposal $proposal, User $user): bool
     {
-        return $proposal->status->isEditable() && $this->isOfDepartment($proposal, $user);
+        return $this->isWritable($proposal) && $this->isOfDepartment($proposal, $user);
+    }
+
+    // ----- Budget call (period) -----
+
+    /** The year's budget call, if one is set */
+    public function period(int $fiscalYear): ?BudgetProposalPeriod
+    {
+        return BudgetProposalPeriod::forYear($fiscalYear);
+    }
+
+    /** Why the year's proposals cannot be started or written now (before it opens, after the deadline), or null */
+    public function closedMessage(int $fiscalYear): ?string
+    {
+        return $this->period($fiscalYear)?->closedMessage();
+    }
+
+    /** Can it be changed and submitted now? Draft or returned, within the year's period; a returned one any time. */
+    public function isWritable(BudgetProposal $proposal): bool
+    {
+        return $proposal->status->isEditable()
+            && ($proposal->status === BudgetProposalStatus::Returned || $this->closedMessage($proposal->fiscal_year) === null);
+    }
+
+    /** Starting a proposal: only within the year's period */
+    public function assertCanStart(int $fiscalYear): void
+    {
+        if ($message = $this->closedMessage($fiscalYear)) {
+            throw new ProcurementException($message);
+        }
     }
 
     public function isOfDepartment(BudgetProposal $proposal, User $user): bool
@@ -285,6 +330,11 @@ class BudgetProposalService
     {
         if (! $proposal->status->isEditable()) {
             throw new ProcurementException("The FY {$proposal->fiscal_year} Budget Proposal of {$proposal->department->shortName()} is {$proposal->status->value}; it can no longer be changed" . ($proposal->status === BudgetProposalStatus::Evaluated ? ' unless the evaluator returns it.' : '.'));
+        }
+
+        // Outside the budget call: locked, unless the evaluator returned it for changes
+        if (! $this->isWritable($proposal)) {
+            throw new ProcurementException($this->closedMessage($proposal->fiscal_year) . ' Ask the budget office to extend it.');
         }
     }
 

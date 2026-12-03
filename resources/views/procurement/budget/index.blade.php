@@ -100,6 +100,35 @@
     <div class="small text-muted px-4 py-2">Used = latest submitted or approved PPMPs of the department's offices (drafts do not hold budget), and the Budget Proposal's budget lines.</div>
 </div>
 
+{{-- The budget call: departments start, write and submit their Budget Proposals only inside it (a returned one any time) --}}
+<div class="card border-0 shadow-sm mt-3" style="border-radius: 12px; overflow: hidden;">
+    <div class="card-header bg-white py-3 px-4 d-flex align-items-center gap-2" style="border-bottom: 1px solid #f1f5f9;">
+        <h6 class="m-0 fw-bold"><i class="fas fa-calendar-alt text-muted me-2"></i>Budget Proposal Period — FY {{ $fiscalYear }}</h6>
+        <button class="btn btn-sm btn-outline-success ms-auto" id="btn_proposal_period"
+                data-opens="{{ $proposalPeriod?->opens_on->toDateString() }}" data-closes="{{ $proposalPeriod?->closes_on->toDateString() }}">
+            <i class="fas {{ $proposalPeriod ? 'fa-pen' : 'fa-plus' }} me-1"></i> {{ $proposalPeriod ? 'Change / extend' : 'Set budget call' }}
+        </button>
+    </div>
+    <table class="table table-sm align-middle small mb-0">
+        <tbody>
+            @if ($proposalPeriod)
+                @php $state = $proposalPeriod->state(); @endphp
+                <tr>
+                    <td class="ps-4 fw-semibold">Write and submit</td>
+                    <td>{{ $proposalPeriod->range() }} <span class="text-muted">(deadline {{ $proposalPeriod->closes_on->format('M d, Y') }})</span></td>
+                    <td>
+                        <span class="badge {{ ['open' => 'bg-success', 'closed' => 'bg-secondary', 'upcoming' => 'bg-info text-dark'][$state] }}">{{ ucfirst($state) }}</span>
+                        @if ($state === 'open')<span class="text-muted ms-1">{{ $proposalPeriod->daysLeft() }} {{ \Illuminate\Support\Str::plural('day', $proposalPeriod->daysLeft()) }} left</span>@endif
+                    </td>
+                    <td class="pe-4 text-end"><button class="btn btn-sm btn-link p-0 text-danger" id="btn_delete_proposal_period" title="Remove (no deadline)"><i class="fas fa-trash-alt"></i></button></td>
+                </tr>
+            @else
+                <tr><td class="ps-4 text-muted py-3">None set: FY {{ $fiscalYear }} Budget Proposals can be started and submitted any time.</td></tr>
+            @endif
+        </tbody>
+    </table>
+</div>
+
 {{-- When this year's PPMPs may be amended: offices can only start and submit amendments inside an open period --}}
 <div class="card border-0 shadow-sm mt-3" style="border-radius: 12px; overflow: hidden;">
     <div class="card-header bg-white py-3 px-4 d-flex align-items-center gap-2" style="border-bottom: 1px solid #f1f5f9;">
@@ -285,6 +314,30 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#budget_department').text(data.name);
         $('#budget_reason').toggle(!!data.existing);
         modal().show();
+    });
+
+    // The budget call of the year shown (set again to change or extend it)
+    $(document).on('click', '#btn_proposal_period', function () {
+        const fy = $('#budget_fy').val();
+        const data = $(this).data();
+        Swal.fire({
+            title: 'Budget Proposal period — FY ' + fy,
+            html: '<label class="d-block small text-muted mt-2">Opens (departments can start writing)</label><input id="bp_opens" type="date" class="swal2-input mt-1" value="' + (data.opens || '') + '">'
+                + '<label class="d-block small text-muted mt-2">Deadline (last day to submit)</label><input id="bp_closes" type="date" class="swal2-input mt-1" value="' + (data.closes || '') + '">',
+            showCancelButton: true, confirmButtonText: 'Save', focusConfirm: false,
+            preConfirm: () => $.post('{{ route("procurement.budget.proposal-period.store") }}', { _token: '{{ csrf_token() }}', fiscal_year: fy, opens_on: $('#bp_opens').val(), closes_on: $('#bp_closes').val() })
+                .catch((xhr) => { const res = xhr.responseJSON || {}; Swal.showValidationMessage(res.errors ? Object.values(res.errors)[0][0] : (res.message || 'Could not save.')); }),
+        }).then((r) => { if (r.isConfirmed && r.value) { toastr.success(r.value.message, 'Saved'); loadView(window.location.href, false); } });
+    });
+    $(document).on('click', '#btn_delete_proposal_period', function () {
+        const fy = $('#budget_fy').val();
+        Swal.fire({ title: 'Remove the FY ' + fy + ' budget call?', text: 'Budget Proposals can then be started and submitted any time.', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Remove', reverseButtons: true })
+            .then((r) => {
+                if (!r.isConfirmed) return;
+                $.ajax({ url: '{{ route("procurement.budget.proposal-period.destroy") }}', type: 'POST', data: { _token: '{{ csrf_token() }}', _method: 'DELETE', fiscal_year: fy } })
+                    .done((res) => { toastr.success(res.message); loadView(window.location.href, false); })
+                    .fail((xhr) => toastr.error(xhr.responseJSON?.message || 'Could not remove it.'));
+            });
     });
 
     // PPMP amendment periods of the year shown
