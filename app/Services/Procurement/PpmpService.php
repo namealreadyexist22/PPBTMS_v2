@@ -187,6 +187,87 @@ class PpmpService
         });
     }
 
+    /**
+     * Last year's projects of this office (its latest approved PPMP, same region) that can be rebudgeted into
+     * this PPMP: not awarded, and not yet rebudgeted into this year. Only once last year has ended.
+     */
+    public function rebudgetCandidates(Ppmp $ppmp): \Illuminate\Support\Collection
+    {
+        $lastYear = $ppmp->fiscal_year - 1;
+        if (now()->year <= $lastYear) {
+            return collect();
+        }
+
+        $previous = Ppmp::where('office_id', $ppmp->office_id)->where('fiscal_year', $lastYear)->where('region', $ppmp->region)
+            ->where('status', PpmpStatus::Approved)->latest('version')->first();
+        if (! $previous) {
+            return collect();
+        }
+
+        $taken = PpmpItem::whereNotNull('rebudgeted_from')->whereHas('ppmp', fn ($q) => $q->where('office_id', $ppmp->office_id)->where('fiscal_year', $ppmp->fiscal_year))
+            ->pluck('rebudgeted_from');
+
+        return $previous->items()->with(['pap.budgetPap', 'unit'])->whereNotIn('line_uuid', $taken)->whereNotIn('line_uuid', $this->awardedLines($previous->items()->pluck('line_uuid')))
+            ->orderBy('sort_order')->get();
+    }
+
+    /**
+     * Of these PPMP lines, those awarded: a submitted PR line of theirs won in an awarded AOQ, or in a bidding
+     * (not cancelled) that reached the Notice of Award.
+     */
+    public function awardedLines(\Illuminate\Support\Collection $lineUuids): \Illuminate\Support\Collection
+    {
+        $prItems = fn () => DB::table('purchase_request_items')
+            ->join('purchase_requests', 'purchase_requests.id', '=', 'purchase_request_items.purchase_request_id')
+            ->where('purchase_requests.status', \App\Enums\RequestStatus::Submitted->value)
+            ->whereIn('purchase_request_items.line_uuid', $lineUuids);
+
+        $byAoq = $prItems()->join('rfq_items', 'rfq_items.purchase_request_item_id', '=', 'purchase_request_items.id')
+            ->join('aoq_quotes', 'aoq_quotes.rfq_item_id', '=', 'rfq_items.id')
+            ->join('aoqs', 'aoqs.rfq_id', '=', 'rfq_items.rfq_id')
+            ->where('aoq_quotes.is_awarded', true)->where('aoqs.status', 'awarded')
+            ->pluck('purchase_request_items.line_uuid');
+
+        $awardSteps = collect(\App\Enums\BiddingStep::cases())->skipUntil(\App\Enums\BiddingStep::Noa)->map->value->all();
+        $byBidding = $prItems()->join('bidding_lot_items', 'bidding_lot_items.purchase_request_item_id', '=', 'purchase_request_items.id')
+            ->join('bidding_lots', 'bidding_lots.id', '=', 'bidding_lot_items.bidding_lot_id')
+            ->join('biddings', 'biddings.id', '=', 'bidding_lots.bidding_id')
+            ->where('biddings.status', '!=', \App\Enums\BiddingStatus::Cancelled->value)
+            ->whereExists(fn ($q) => $q->from('bidding_events')->whereColumn('bidding_events.bidding_id', 'biddings.id')->whereIn('bidding_events.step', $awardSteps))
+            ->pluck('purchase_request_items.line_uuid');
+
+        return $byAoq->merge($byBidding)->unique()->values();
+    }
+
+    /**
+     * Rebudget one of last year's projects into this PPMP, under one of its PAPs: a new project charged to this
+     * year's budget, at last year's price (editable after), procurement dates moved a year on. Marked with where it came from.
+     */
+    public function rebudget(Ppmp $ppmp, PpmpItem $old, int $ppmpPapId): PpmpItem
+    {
+        if (! $this->rebudgetCandidates($ppmp)->contains('id', $old->id)) {
+            throw new ProcurementException("\"{$old->description}\" cannot be rebudgeted here: it is awarded, already rebudgeted, or not from last year's approved PPMP of {$ppmp->office->shortName()}.");
+        }
+
+        $data = array_merge($old->only($old->getFillable()), [
+            'ppmp_pap_id'             => $ppmpPapId,
+            'budget_pap_indicator_id' => null,   // last year's targets
+            'is_epa'                  => false,
+            'proc_start'              => $old->proc_start?->copy()->addYear()->toDateString(),
+            'proc_end'                => $old->proc_end?->copy()->addYear()->toDateString(),
+            'rebudgeted_from'         => $old->line_uuid,
+            'rebudgeted_from_year'    => $old->ppmp->fiscal_year,
+        ]);
+        unset($data['sort_order']);
+
+        return DB::transaction(function () use ($ppmp, $old, $data) {
+            $item = $this->addItem($ppmp, $data);
+            app(PpmpAttachmentService::class)->copy($old, $item);
+
+            return $item;
+        });
+    }
+
     /** Save a project's Market Scoping Checklist on its own (draft / returned PPMPs). */
     public function saveMarketScoping(PpmpItem $item, array $marketScoping): PpmpItem
     {

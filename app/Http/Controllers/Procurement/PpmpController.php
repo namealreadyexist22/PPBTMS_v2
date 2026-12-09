@@ -405,6 +405,30 @@ class PpmpController extends Controller
         });
     }
 
+    /** Last year's projects not awarded, to rebudget into this PPMP. */
+    public function rebudgetEntry(Request $request, Ppmp $ppmp)
+    {
+        $this->authorizeEdit($request, $ppmp);
+
+        return view('procurement.ppmp.extras.ppmp_rebudget_entry', [
+            'ppmp'       => $ppmp->load('paps.budgetPap'),
+            'candidates' => $this->ppmpService->rebudgetCandidates($ppmp),
+        ]);
+    }
+
+    public function rebudgetStore(Request $request, Ppmp $ppmp)
+    {
+        $this->authorizeEdit($request, $ppmp);
+        $data = $this->validateJson($request, ['item_id' => ['required', 'integer'], 'ppmp_pap_id' => ['required', 'integer']], [], ['ppmp_pap_id' => 'PAP']);
+
+        return $this->attempt(function () use ($ppmp, $data) {
+            $old = \App\Models\Procurement\PpmpItem::findOrFail($data['item_id']);
+            $this->ppmpService->rebudget($ppmp, $old, (int) $data['ppmp_pap_id']);
+
+            return "\"{$old->description}\" rebudgeted from FY {$old->ppmp->fiscal_year}. Check its price and dates.";
+        });
+    }
+
     public function papDestroy(Request $request, Ppmp $ppmp)
     {
         $this->authorizeEdit($request, $ppmp);

@@ -96,7 +96,8 @@ class BudgetProposalController extends Controller
         $proposal->load(['department', 'paps.office', 'paps.budgetLines.expenseClass', 'paps.budgetLines.location', 'paps.budgetLines.fundSource', 'submitter', 'evaluator']);
         $proposal->paps->loadCount(['indicators', 'ppmpPaps']);
         $department = $proposal->department;
-        $canEvaluate = $this->proposals->canEvaluate($user) && $proposal->status === BudgetProposalStatus::Submitted;
+        $archived = $this->proposals->isArchived($proposal);
+        $canEvaluate = ! $archived && $this->proposals->canEvaluate($user) && $proposal->status === BudgetProposalStatus::Submitted;
 
         // Offices of the department that can have PAPs, top down, each with its PAPs
         $units = collect(Office::groupedByDepartment())->firstWhere('department.id', $department->id)['units'] ?? [];
@@ -121,7 +122,8 @@ class BudgetProposalController extends Controller
             'canEditPap'   => fn (BudgetPap $pap) => $this->proposals->canEditPap($pap->setRelation('proposal', $proposal), $user),
             'canSubmit'    => $this->proposals->canSubmit($proposal, $user),
             'canEvaluate'  => $canEvaluate,
-            'canReturn'    => $this->proposals->canEvaluate($user) && in_array($proposal->status, [BudgetProposalStatus::Submitted, BudgetProposalStatus::Evaluated], true),
+            'archived'     => $archived,
+            'canReturn'    => ! $archived && $this->proposals->canEvaluate($user) && in_array($proposal->status, [BudgetProposalStatus::Submitted, BudgetProposalStatus::Evaluated], true),
             'suggested'    => $canEvaluate ? $this->proposals->suggestCodes($proposal) : [],
             // Who submits the printed proposal (none set: the department head)
             'canSetSubmitters' => $this->proposals->isOfDepartment($proposal, $user) || $user->canAccessPermission('manage budget'),
@@ -279,7 +281,7 @@ class BudgetProposalController extends Controller
     public function lineStore(Request $request, BudgetProposal $proposal)
     {
         $user = $this->authorizeView($request, $proposal);
-        $request->merge(['amount' => str_replace(',', '', (string) $request->input('amount'))]);
+        $request->merge(collect(['amount', 'airfare', 'tev'])->mapWithKeys(fn ($f) => [$f => str_replace(',', '', (string) $request->input($f))])->all());
         $data = $this->validateJson($request, [
             'id'               => ['nullable', 'integer'],
             'budget_pap_id'    => ['required', 'integer'],
@@ -288,8 +290,10 @@ class BudgetProposalController extends Controller
             'fund_source_id'   => ['required', 'integer', 'exists:fund_sources,id'],
             'description'      => ['nullable', 'string', 'max:1000'],   // a label only; the printouts total by expense class
             'amount'           => ['required', 'numeric', 'gt:0', 'max:9999999999999.99'],
+            'airfare'          => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],   // Traveling Expenses only
+            'tev'              => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],
             'remarks'          => ['nullable', 'string', 'max:1000'],
-        ], [], ['budget_pap_id' => 'PAP', 'expense_class_id' => 'expense class', 'location_id' => 'location', 'fund_source_id' => 'source of funds']);
+        ], [], ['tev' => 'TEV', 'budget_pap_id' => 'PAP', 'expense_class_id' => 'expense class', 'location_id' => 'location', 'fund_source_id' => 'source of funds']);
 
         $pap = $this->papOf($proposal, (int) $data['budget_pap_id']);
         $line = $request->filled('id') ? $this->lineOf($proposal, $request->integer('id')) : null;
@@ -344,6 +348,52 @@ class BudgetProposalController extends Controller
 
             return 'PAP codes saved.';
         });
+    }
+
+    /** The evaluator's note on one PAP or budget line: what the department should fix. */
+    public function note(Request $request, BudgetProposal $proposal)
+    {
+        $this->authorizeEvaluator($request);
+        $data = $this->validateJson($request, ['type' => ['required', 'in:pap,line'], 'id' => ['required', 'integer'], 'note' => ['nullable', 'string', 'max:1000']]);
+        $item = $data['type'] === 'pap' ? $this->papOf($proposal, $data['id']) : $this->lineOf($proposal, $data['id']);
+
+        return $this->attempt(function () use ($proposal, $item, $data) {
+            $this->proposals->setReviewNote($proposal, $item, $data['note'] ?? null);
+
+            return 'Note saved.';
+        });
+    }
+
+    /** The evaluators' queue for a fiscal year (default: the earliest open year with proposals to evaluate), by status. */
+    public function review(Request $request)
+    {
+        $this->authorizeEvaluator($request);
+        $status = BudgetProposalStatus::tryFrom((string) $request->input('status')) ?? BudgetProposalStatus::Submitted;
+        $fiscalYear = (int) ($request->input('fy') ?: BudgetProposal::where('status', BudgetProposalStatus::Submitted)->where('fiscal_year', '>=', now()->year)->min('fiscal_year') ?: now()->year + 1);
+
+        $proposals = BudgetProposal::where('fiscal_year', $fiscalYear)->where('status', $status)->with('department')->withCount('paps')
+            ->orderBy($status === BudgetProposalStatus::Evaluated ? 'evaluated_at' : 'submitted_at', $status === BudgetProposalStatus::Submitted ? 'asc' : 'desc')
+            ->get();
+        $lineTotals = BudgetLine::whereHas('pap', fn ($q) => $q->whereIn('budget_proposal_id', $proposals->pluck('id')))->with('pap:id,budget_proposal_id')->get()
+            ->groupBy(fn ($l) => $l->pap->budget_proposal_id)->map(fn ($lines) => $lines->sum(fn ($l) => Money::toCents($l->amount)));
+        $notes = BudgetPap::whereIn('budget_proposal_id', $proposals->pluck('id'))->whereNotNull('review_note')->selectRaw('budget_proposal_id, count(*) as n')->groupBy('budget_proposal_id')->pluck('n', 'budget_proposal_id');
+        $lineNotes = BudgetLine::whereNotNull('review_note')->whereHas('pap', fn ($q) => $q->whereIn('budget_proposal_id', $proposals->pluck('id')))->with('pap:id,budget_proposal_id')->get()
+            ->countBy(fn ($l) => $l->pap->budget_proposal_id);
+
+        return view('procurement.budget_proposals.review', [
+            'status'     => $status,
+            'fiscalYear' => $fiscalYear,
+            'years'      => range(now()->year - 1, now()->year + 2),
+            'archived'   => $fiscalYear < now()->year,
+            'statuses'   => [BudgetProposalStatus::Submitted, BudgetProposalStatus::Returned, BudgetProposalStatus::Evaluated],
+            'counts'     => BudgetProposal::toBase()->where('fiscal_year', $fiscalYear)->selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
+            'rows'     => $proposals->map(fn (BudgetProposal $p) => [
+                'proposal' => $p,
+                'lines'    => $lineTotals[$p->id] ?? 0,
+                'notes'    => ($notes[$p->id] ?? 0) + ($lineNotes[$p->id] ?? 0),
+                'budget'   => ($rows = $this->budgetRows($p))->isEmpty() ? null : ['left' => $rows->sum('remaining'), 'amount' => $rows->sum('amount')],
+            ]),
+        ]);
     }
 
     public function evaluate(Request $request, BudgetProposal $proposal)

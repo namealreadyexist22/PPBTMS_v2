@@ -14,6 +14,9 @@ class ExpenseClass extends Model
     /** The class semi-expendable projects fall under when none is picked */
     public const SEMI_EXPENDABLE = 'SEMI';
 
+    /** Budget lines of this class are split into airfare and TEV */
+    public const TRAVELING = 'TRV';
+
     protected $fillable = ['code', 'name', 'sort_order', 'is_active'];
 
     protected function casts(): array

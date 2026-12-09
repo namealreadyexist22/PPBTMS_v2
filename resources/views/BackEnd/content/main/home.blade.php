@@ -14,11 +14,10 @@
     // 0.06% shows as "0.1%", not "0%", so a small commitment still shows
     $pct = fn (float $part, float $whole): float => $whole > 0 ? round($part / $whole * 100, $part / $whole < 0.01 ? 1 : 0) : 0;
     $committedPct = $pct($kpis['ppmp_committed'], $kpis['ppmp_budget']);
-    $tones = [
-        'warning' => 'bg-warning-subtle text-warning-emphasis',
-        'danger'  => 'bg-danger-subtle text-danger-emphasis',
-        'accent'  => 'bg-primary-subtle text-primary-emphasis',
-    ];
+    // Only what is waiting, most urgent first (sortBy keeps the service's order within a tone)
+    $todo = collect($actions)->where('count', '>', 0)
+        ->sortBy(fn ($a) => array_search($a['tone'], ['danger', 'warning', 'accent']))->values();
+    $toneColor = ['danger' => '#dc3545', 'warning' => '#eda100', 'accent' => '#2a78d6'];
 @endphp
 
 <style>
@@ -27,8 +26,9 @@
     .dash-card .card-title { font-size: .95rem; font-weight: 600; margin: 0; }
     .dash-kpi .label { font-size: .78rem; color: #64748b; margin: 0; }
     .dash-kpi .value { font-size: 1.6rem; font-weight: 600; margin: .15rem 0 0; font-variant-numeric: tabular-nums; }
-    .dash-kpi .sub { font-size: .75rem; color: #94a3b8; margin: .15rem 0 0; }
-    .dash-row { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .55rem 0; border-top: 1px solid #f1f5f9; font-size: .85rem; }
+    /* #64748b, not #94a3b8: small grey text needs 4.5:1 on white */
+    .dash-kpi .sub { font-size: .75rem; color: #64748b; margin: .15rem 0 0; }
+    .dash-row { display: flex; justify-content: space-between; align-items: center; gap: .75rem; min-height: 44px; padding: .55rem 0; border-top: 1px solid #f1f5f9; font-size: .85rem; }
     .dash-row:first-child { border-top: 0; }
     .dash-row a { color: inherit; text-decoration: none; }
     .dash-row a:hover { text-decoration: underline; }
@@ -36,10 +36,19 @@
     .dash-bar > div { height: 100%; border-radius: 4px; }
     .dash-stage { display: flex; align-items: flex-end; gap: .4rem; height: 130px; }
     .dash-stage > div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; font-size: .78rem; }
-    .dash-stage .col-bar { width: 60%; max-width: 28px; border-radius: 4px 4px 0 0; background: #6250d6; }
-    .dash-empty { font-size: .85rem; color: #94a3b8; padding: .5rem 0; }
+    .dash-stage .col-bar { width: 60%; max-width: 28px; border-radius: 4px 4px 0 0; background: #2a78d6; }
+    .dash-empty { font-size: .85rem; color: #64748b; padding: .5rem 0; }
+    .dash-todo { display: flex; flex-direction: row; align-items: center; gap: .9rem; height: 100%; padding: .9rem 1.1rem; border-left: 4px solid; color: inherit; text-decoration: none; transition: box-shadow .15s, transform .15s; }
+    .dash-todo:hover { box-shadow: 0 4px 12px rgba(15, 23, 42, .1); transform: translateY(-2px); }
+    .dash-todo:active { transform: translateY(0); box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+    .dash-todo:focus-visible { outline: 2px solid #2a78d6; outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .dash-todo { transition: none; } .dash-todo:hover { transform: none; } }
+    .dash-todo .n { font-size: 1.6rem; font-weight: 600; min-width: 2ch; text-align: center; font-variant-numeric: tabular-nums; }
+    .dash-todo .t { font-size: .88rem; line-height: 1.3; }
 </style>
 
+{{-- Swapped in place when the fiscal year changes (see the script below) --}}
+<div id="dashboard_view">
 {{-- Header and year filter --}}
 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
     <div>
@@ -48,8 +57,8 @@
             FY {{ $year }}{{ $region ? ' · ' . $region->label() : ' · All regions' }}
         </p>
     </div>
-    <form method="GET" class="d-flex align-items-center gap-2">
-        <select name="year" class="form-select form-select-sm" style="width: 130px;" aria-label="Fiscal year" onchange="this.form.submit()">
+    <form method="GET" id="dashboard_fy_form" class="d-flex align-items-center gap-2">
+        <select name="year" class="form-select form-select-sm" style="width: 130px;" aria-label="Fiscal year">
             @foreach ($years as $y)
                 <option value="{{ $y }}" @selected($y === $year)>FY {{ $y }}</option>
             @endforeach
@@ -57,16 +66,33 @@
     </form>
 </div>
 
-{{-- KPI row --}}
 <div class="row g-3 mb-3">
-    <div class="col-6 col-xl-3">
-        <div class="card dash-card dash-kpi h-100"><div class="card-body">
-            <p class="label">Approved APP budget</p>
-            <p class="value">{{ $peso($kpis['app_budget']) }}</p>
-            <p class="sub">{{ $kpis['app_count'] ? $kpis['app_count'] . ' approved APP' . ($kpis['app_count'] > 1 ? 's' : '') : 'No approved APP yet' }}</p>
-        </div></div>
+{{-- Needs your action: only items with something waiting --}}
+<div class="col-xl-8">
+<h5 class="fw-semibold mb-2" style="font-size: .95rem;"><i class="fas fa-tasks text-muted me-2"></i>Needs your action</h5>
+@if ($todo->isEmpty())
+    <div class="card dash-card"><div class="card-body py-3 small text-muted">
+        <i class="fas fa-check-circle text-success me-2"></i>All clear. Nothing is waiting on you.
+    </div></div>
+@else
+    <div class="row g-3">
+        @foreach ($todo as $a)
+            <div class="col-sm-6">
+                <a href="{{ $a['url'] }}" class="card dash-card dash-todo" style="border-left-color: {{ $toneColor[$a['tone']] }};">
+                    <span class="n" style="color: {{ $toneColor[$a['tone']] }};">{{ $a['count'] }}</span>
+                    <span class="t">{{ $a['label'] }}</span>
+                </a>
+            </div>
+        @endforeach
     </div>
-    <div class="col-6 col-xl-3">
+@endif
+</div>
+
+{{-- Budget KPIs, stacked beside the actions (in a row below them on smaller screens) --}}
+<div class="col-xl-4">
+<h5 class="fw-semibold mb-2 d-none d-xl-block" style="font-size: .95rem;"><i class="fas fa-chart-pie text-muted me-2"></i>FY {{ $year }} at a glance</h5>
+<div class="row g-3">
+    <div class="col-md-4 col-xl-12">
         <div class="card dash-card dash-kpi h-100"><div class="card-body">
             <p class="label">PPMP budget committed</p>
             <p class="value">{{ $committedPct }}%</p>
@@ -74,14 +100,7 @@
             <p class="sub">{{ $peso($kpis['ppmp_committed']) }} of {{ $peso($kpis['ppmp_budget']) }}</p>
         </div></div>
     </div>
-    <div class="col-6 col-xl-3">
-        <div class="card dash-card dash-kpi h-100"><div class="card-body">
-            <p class="label">PR / JR in process</p>
-            <p class="value">{{ number_format($kpis['pr_in_process']) }}</p>
-            <p class="sub">{{ number_format($kpis['pr_to_receive']) }} waiting to be received</p>
-        </div></div>
-    </div>
-    <div class="col-6 col-xl-3">
+    <div class="col-md-4 col-xl-12">
         <div class="card dash-card dash-kpi h-100"><div class="card-body">
             @if ($kpis['biddings'])
                 <p class="label">Ongoing biddings</p>
@@ -94,29 +113,40 @@
             @endif
         </div></div>
     </div>
+    <div class="col-md-4 col-xl-12">
+        <div class="card dash-card dash-kpi h-100"><div class="card-body">
+            <p class="label">Approved APP budget</p>
+            <p class="value">{{ $peso($kpis['app_budget']) }}</p>
+            <p class="sub">{{ $kpis['app_count'] ? $kpis['app_count'] . ' approved APP' . ($kpis['app_count'] > 1 ? 's' : '') : 'No approved APP yet' }}</p>
+        </div></div>
+    </div>
+</div>
+</div>
 </div>
 
 <div class="row g-3 mb-3">
-    {{-- Needs your action --}}
-    <div class="col-lg-6">
+    {{-- Upcoming deadlines --}}
+    <div class="{{ $pipeline ? 'col-lg-5' : 'col-12' }}">
         <div class="card dash-card h-100">
-            <div class="card-header"><h5 class="card-title"><i class="fas fa-tasks text-muted me-2"></i>Needs your action</h5></div>
+            <div class="card-header"><h5 class="card-title"><i class="far fa-calendar-alt text-muted me-2"></i>Coming up in 30 days</h5></div>
             <div class="card-body pt-2">
-                @forelse ($actions as $a)
+                @forelse ($deadlines as $d)
                     <div class="dash-row">
-                        <a href="{{ $a['url'] }}">{{ $a['label'] }}</a>
-                        <span class="badge rounded-pill {{ $a['count'] ? $tones[$a['tone']] : 'bg-light text-muted' }}">{{ $a['count'] }}</span>
+                        <a href="{{ $d['url'] }}">{{ $d['label'] }}</a>
+                        <span class="text-nowrap {{ $d['at']->isToday() || $d['at']->isTomorrow() ? 'text-danger fw-semibold' : 'text-muted' }}">
+                            {{ $d['at']->isToday() ? 'Today' : ($d['at']->isTomorrow() ? 'Tomorrow' : $d['at']->format('M d')) }}
+                        </span>
                     </div>
                 @empty
-                    <p class="dash-empty mb-0">Nothing is waiting on you.</p>
+                    <p class="dash-empty mb-0">No deadlines in the next 30 days.</p>
                 @endforelse
             </div>
         </div>
     </div>
 
-    {{-- Small-value pipeline (BAC) or recent activity for everyone else --}}
-    <div class="col-lg-6">
-        @if ($pipeline)
+    {{-- Small-value pipeline (BAC) --}}
+    @if ($pipeline)
+    <div class="col-lg-7">
             @php $max = max(1, collect($pipeline)->max(1)); @endphp
             <div class="card dash-card h-100">
                 <div class="card-header"><h5 class="card-title"><i class="fas fa-stream text-muted me-2"></i>Small-value procurement pipeline</h5></div>
@@ -130,10 +160,8 @@
                     @endforeach
                 </div>
             </div>
-        @else
-            @include('BackEnd.content.main.partials.activity')
-        @endif
     </div>
+    @endif
 </div>
 
 @if ($offices !== null || $stages !== null)
@@ -192,29 +220,40 @@
 </div>
 @endif
 
+{{-- PRs / JRs: the count beside their latest status-trail steps --}}
 <div class="row g-3">
-    {{-- Upcoming deadlines --}}
-    <div class="col-lg-6">
-        <div class="card dash-card h-100">
-            <div class="card-header"><h5 class="card-title"><i class="far fa-calendar-alt text-muted me-2"></i>Coming up in 30 days</h5></div>
-            <div class="card-body pt-2">
-                @forelse ($deadlines as $d)
-                    <div class="dash-row">
-                        <a href="{{ $d['url'] }}">{{ $d['label'] }}</a>
-                        <span class="text-nowrap {{ $d['at']->isToday() || $d['at']->isTomorrow() ? 'text-danger fw-semibold' : 'text-muted' }}">
-                            {{ $d['at']->isToday() ? 'Today' : ($d['at']->isTomorrow() ? 'Tomorrow' : $d['at']->format('M d')) }}
-                        </span>
-                    </div>
-                @empty
-                    <p class="dash-empty mb-0">No deadlines in the next 30 days.</p>
-                @endforelse
-            </div>
-        </div>
+    <div class="col-lg-4">
+        <div class="card dash-card dash-kpi h-100"><div class="card-body">
+            <p class="label">PR / JR in process</p>
+            <p class="value">{{ number_format($kpis['pr_in_process']) }}</p>
+            <p class="sub">{{ number_format($kpis['pr_to_receive']) }} waiting to be received</p>
+        </div></div>
     </div>
-
-    {{-- Recent activity (shown above instead when there is no pipeline) --}}
-    @if ($pipeline)
-        <div class="col-lg-6">@include('BackEnd.content.main.partials.activity')</div>
-    @endif
+    <div class="col-lg-8">@include('BackEnd.content.main.partials.activity')</div>
+</div>
 </div>
 @endsection
+
+@push('script')
+<script type="text/javascript">
+document.addEventListener('DOMContentLoaded', function () {
+    function loadView(url, push = true) {
+        const view = $('#dashboard_view').css({ opacity: .5, pointerEvents: 'none' });
+        $.get(url)
+            .done(function (html) {
+                const fresh = $('<div>').append($.parseHTML(html)).find('#dashboard_view');
+                if (!fresh.length) { window.location.href = url; return; }
+                view.replaceWith(fresh);
+                if (push) history.pushState({ dashboard: true }, '', url);
+            })
+            .fail(() => { window.location.href = url; })
+            .always(() => $('#dashboard_view').css({ opacity: '', pointerEvents: '' }));
+    }
+    // Delegated: the select is inside the swapped view
+    $(document).on('change', '#dashboard_fy_form select', function () {
+        loadView('{{ route("app.main.home") }}?' + $('#dashboard_fy_form').serialize());
+    });
+    window.addEventListener('popstate', () => loadView(window.location.href, false));
+});
+</script>
+@endpush

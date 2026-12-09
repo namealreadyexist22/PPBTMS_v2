@@ -156,9 +156,8 @@ class DashboardService
 
         if ($can(BudgetProposalService::EVALUATE_PERMISSION)) {
             // Any fiscal year: proposals are written and evaluated the year before
-            $waiting = BudgetProposal::where('status', BudgetProposalStatus::Submitted);
-            $add('Budget proposals to evaluate', (clone $waiting)->count(),
-                route('procurement.budget-proposals.index', ['fy' => (clone $waiting)->min('fiscal_year') ?? now()->year + 1]), 'warning');
+            $add('Budget proposals to evaluate', BudgetProposal::where('status', BudgetProposalStatus::Submitted)->count(),
+                route('procurement.budget-proposals.review'), 'warning');
         }
 
         // Budget calls open now (for next year's proposals, whatever year the dashboard shows)

@@ -93,7 +93,7 @@ class CobReportTest extends TestCase
         return $this->proposals()->saveBudgetLine($pap->budgetPap, [
             'expense_class_id' => $this->cls($class), 'location_id' => $location ? $this->location($location) : null,
             'fund_source_id' => FundSource::where('code', 'COB')->value('id'), 'description' => "{$class} line", 'amount' => $amount,
-        ]);
+        ] + ($class === 'TRV' ? ['airfare' => '0', 'tev' => $amount] : []));
     }
 
     protected function proposals(): \App\Services\Procurement\BudgetProposalService
@@ -477,7 +477,7 @@ class CobReportTest extends TestCase
         $this->get(route('procurement.budget-proposals.lines.entry', [$proposal, 'pap_id' => $pap->budget_pap_id]))->assertOk()->assertSee('Add Budget Line');
         $this->postJson(route('procurement.budget-proposals.lines.store', $proposal), [
             'budget_pap_id' => $pap->budget_pap_id, 'expense_class_id' => $this->cls('TRV'), 'fund_source_id' => FundSource::where('code', 'COB')->value('id'),
-            'description' => 'Travel', 'amount' => '1,500.50',
+            'description' => 'Travel', 'amount' => '1,500.50', 'airfare' => '1,000', 'tev' => '500.50',
         ])->assertOk();
         $this->assertSame('1500.50', $pap->budgetPap->budgetLines()->where('description', 'Travel')->value('amount'));
 

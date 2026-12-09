@@ -11,6 +11,7 @@
         </h5>
     </div>
     <form method="GET" class="d-flex align-items-center gap-2" id="proposal_fy_form">
+        @if ($canEvaluate)<a href="{{ route('procurement.budget-proposals.review') }}" class="btn btn-sm btn-outline-primary me-2"><i class="fas fa-clipboard-check me-1"></i> Review queue</a>@endif
         <label class="small text-muted">Fiscal Year</label>
         <select name="fy" class="form-select form-select-sm" style="width: 110px;" id="proposal_fy">
             @foreach ($years as $year)<option value="{{ $year }}" @selected($year === $fiscalYear)>{{ $year }}</option>@endforeach

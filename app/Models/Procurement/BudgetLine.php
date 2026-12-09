@@ -11,11 +11,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class BudgetLine extends Model
 {
-    protected $fillable = ['budget_pap_id', 'expense_class_id', 'location_id', 'fund_source_id', 'description', 'amount', 'remarks', 'sort_order'];
+    protected $fillable = ['budget_pap_id', 'expense_class_id', 'location_id', 'fund_source_id', 'description', 'amount', 'airfare', 'tev', 'remarks', 'sort_order'];
 
     protected function casts(): array
     {
-        return ['amount' => 'decimal:2'];
+        return ['amount' => 'decimal:2', 'airfare' => 'decimal:2', 'tev' => 'decimal:2'];
     }
 
     public function pap(): BelongsTo

@@ -69,20 +69,23 @@
             </div>
         </div>
 
-        @if ($proposal->status === BudgetProposalStatus::Returned && $proposal->remarks)
+        @if ($archived)
+            <div class="alert alert-secondary small mt-3 mb-0"><i class="fas fa-archive me-1"></i> <strong>Archived:</strong> FY {{ $proposal->fiscal_year }} has ended. This proposal is kept for the record and can no longer be changed.</div>
+        @elseif ($proposal->status === BudgetProposalStatus::Returned && $proposal->remarks)
             <div class="alert alert-warning small mt-3 mb-0"><i class="fas fa-undo me-1"></i> <strong>Returned:</strong> {{ $proposal->remarks }}</div>
         @endif
-        @if ($proposal->status === BudgetProposalStatus::Submitted)
+        @if (! $archived && $proposal->status === BudgetProposalStatus::Submitted)
             <div class="alert alert-info small mt-3 mb-0">
                 <i class="fas fa-hourglass-half me-1"></i>
                 @if ($canEvaluate)
-                    Give each PAP its code (suggested codes are filled in), <strong>Save codes</strong>, then <strong>Evaluate</strong>. Or <strong>Return</strong> it to the department for changes.
+                    Give each PAP its code (suggested codes are filled in), <strong>Save codes</strong>, then <strong>Evaluate</strong>. Or <strong>Return</strong> it to the department for changes,
+                    with a note (<i class="far fa-sticky-note"></i>) on each PAP or budget line to fix.
                 @else
                     Submitted for evaluation. The evaluator gives the PAP codes; it can no longer be changed unless returned.
                 @endif
             </div>
         @endif
-        @if ($proposal->status === BudgetProposalStatus::Evaluated)
+        @if (! $archived && $proposal->status === BudgetProposalStatus::Evaluated)
             <div class="alert alert-success small mt-3 mb-0"><i class="fas fa-lock me-1"></i> Evaluated: the PAPs, budget lines and targets are locked. The evaluator can return it to reopen it.</div>
         @endif
     </div>
@@ -134,6 +137,7 @@
                                 <td>
                                     {{ $pap->title }}
                                     @if ($pap->ppmp_paps_count)<span class="badge bg-light text-muted border ms-1" title="Used by {{ $pap->ppmp_paps_count }} PPMP version(s)"><i class="fas fa-clipboard-list"></i></span>@endif
+                                    @include('procurement.budget_proposals.partials.review_note', ['item' => $pap, 'type' => 'pap'])
                                 </td>
                                 <td class="text-end text-nowrap">{{ $p['co'] ? $peso($p['co']) : '' }}</td>
                                 <td class="text-end text-nowrap">{{ $p['mooe'] ? $peso($p['mooe']) : '' }}</td>
@@ -176,7 +180,9 @@
                                 <tr class="text-muted">
                                     <td class="ps-4"></td>
                                     <td style="padding-left: 3rem;">{{ collect([$line->description, $line->location?->name, $line->fundSource->code])->filter()->join(' · ') }}
+                                        @if ($line->airfare !== null)<span class="d-block small">Airfare {{ number_format((float) $line->airfare, 2) }} · TEV {{ number_format((float) $line->tev, 2) }}</span>@endif
                                         @if ($line->remarks)<span class="badge bg-light text-muted border ms-1" title="Remarks: {{ $line->remarks }}"><i class="fas fa-comment-alt"></i></span>@endif
+                                        @include('procurement.budget_proposals.partials.review_note', ['item' => $line, 'type' => 'line'])
                                     </td>
                                     <td></td><td></td>
                                     <td class="text-end text-nowrap">{{ number_format((float) $line->amount, 2) }}</td>
@@ -310,6 +316,13 @@ document.addEventListener('DOMContentLoaded', function () {
             .then((r) => { if (r.isConfirmed) send('{{ route("procurement.budget-proposals.submit", $proposal) }}'); });
     });
     $(document).on('click', '#btn_save_codes', function () { send('{{ route("procurement.budget-proposals.codes", $proposal) }}', Object.fromEntries(new FormData(document.getElementById('form_codes')))); });
+    $(document).on('click', '.btn-review-note', function (e) {
+        e.preventDefault();
+        const item = $(this).data();
+        Swal.fire({ title: 'Note for the department', input: 'textarea', inputValue: item.note || '', inputLabel: 'What should be fixed here? Leave empty to remove the note.',
+                    inputAttributes: { maxlength: 1000 }, showCancelButton: true, confirmButtonText: 'Save' })
+            .then((r) => { if (r.isConfirmed) send('{{ route("procurement.budget-proposals.note", $proposal) }}', { type: item.type, id: item.id, note: r.value }); });
+    });
     $(document).on('click', '#btn_evaluate', function () {
         Swal.fire({ title: 'Evaluate the Budget Proposal?', text: 'Save the codes first. Every PAP needs its code; it is then locked.', icon: 'question', showCancelButton: true, confirmButtonText: 'Evaluate', reverseButtons: true })
             .then((r) => { if (r.isConfirmed) send('{{ route("procurement.budget-proposals.evaluate", $proposal) }}'); });

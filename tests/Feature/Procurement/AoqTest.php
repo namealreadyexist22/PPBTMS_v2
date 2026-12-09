@@ -205,6 +205,36 @@ class AoqTest extends TestCase
         $this->assertSame(0, $aoq->quotes()->where('is_awarded', true)->count());
     }
 
+    public function test_projects_not_awarded_by_year_end_are_rebudgeted_into_next_years_ppmp(): void
+    {
+        // HDD and RAM awarded; the desktops (bidding) never were
+        $rfq = $this->issuedRfq();
+        [$hdd, $ram] = $this->itemIds($rfq);
+        $aoq = $this->aoqs->start($rfq, $this->bac);
+        $this->quote($aoq, 'Alpha Trading', [$hdd => '4800', $ram => '2900']);
+        $this->aoqs->award($this->evaluated($aoq), $this->bac);
+
+        $next = $this->ppmps->create($this->ppmp->office, 2027, $this->staff);
+        $pap = $this->ppmps->addPap($next, null, 'ICT Infrastructure 2027');
+        $this->assertCount(0, $this->ppmps->rebudgetCandidates($next));   // FY 2026 has not ended
+
+        Carbon::setTestNow('2027-01-10 09:00:00');
+        $this->assertSame(['Desktop Computer'], $this->ppmps->rebudgetCandidates($next)->pluck('description')->all());
+        $this->actingAs($this->staff)->get(route('procurement.ppmp.rebudget.entry', $next))->assertOk()->assertSee('Desktop Computer')->assertDontSee('RAM 16 GB');
+
+        $this->postJson(route('procurement.ppmp.rebudget.store', $next), ['item_id' => $this->desktop->id, 'ppmp_pap_id' => $pap->id])->assertOk();
+        $item = $next->items()->sole();
+        $this->assertSame([2026, $this->desktop->line_uuid, '60000.00', '300000.00', '2028-02-01'],
+            [$item->rebudgeted_from_year, $item->rebudgeted_from, $item->unit_cost, $item->estimated_budget, $item->proc_start->toDateString()]);
+        $this->assertNotSame($this->desktop->line_uuid, $item->line_uuid);   // a new line, charged to FY 2027
+        $this->get(route('procurement.ppmp.show', $next))->assertOk()->assertSee('Rebudgeted from FY 2026');
+
+        // Once only; an awarded one never
+        $this->postJson(route('procurement.ppmp.rebudget.store', $next), ['item_id' => $this->desktop->id, 'ppmp_pap_id' => $pap->id])->assertStatus(422);
+        $this->postJson(route('procurement.ppmp.rebudget.store', $next), ['item_id' => $this->hdd->id, 'ppmp_pap_id' => $pap->id])->assertStatus(422);
+        $this->assertCount(0, $this->ppmps->rebudgetCandidates($next));
+    }
+
     public function test_per_lot_all_items_go_to_the_lowest_complete_lot_that_meets_the_specs(): void
     {
         $pr = $this->submittedPr([[$this->hdd, 2], [$this->ram, 4]]);   // ABC 10,000 + 12,000 = 22,000

@@ -147,7 +147,8 @@
     <div class="card-header bg-white pt-3 pb-2 px-4 d-flex flex-wrap align-items-center gap-2" style="border-bottom: 1px solid #f1f5f9;">
         <h6 class="m-0 fw-bold"><i class="fas fa-list text-muted me-2"></i>PAPs and Procurement Projects ({{ $ppmp->paps->count() }} PAP, {{ $ppmp->items->count() }} projects)</h6>
         @if ($canEdit)
-            <button class="btn btn-sm btn-success ms-auto" id="btn_add_pap"><i class="fas fa-folder-plus me-1"></i> Add PAP</button>
+            <button class="btn btn-sm btn-outline-secondary ms-auto" id="btn_rebudget" title="Projects of FY {{ $ppmp->fiscal_year - 1 }} not awarded"><i class="fas fa-redo me-1"></i> Rebudget from FY {{ $ppmp->fiscal_year - 1 }}</button>
+            <button class="btn btn-sm btn-success" id="btn_add_pap"><i class="fas fa-folder-plus me-1"></i> Add PAP</button>
         @endif
     </div>
     <div class="card-body p-0">
@@ -222,6 +223,7 @@
                                     {{-- Status icons: hover for what each one is --}}
                                     @php $msComplete = $item->marketScopingComplete(); @endphp
                                     <div class="mt-1 d-flex flex-wrap gap-1 align-items-center ppmp-chips">
+                                        @if ($item->rebudgeted_from_year)<span class="badge bg-secondary-subtle text-secondary-emphasis border" data-bs-toggle="tooltip" title="Not awarded in FY {{ $item->rebudgeted_from_year }}; charged to the FY {{ $ppmp->fiscal_year }} budget">Rebudgeted from FY {{ $item->rebudgeted_from_year }}</span>@endif
                                         @if ($item->is_epa)<span class="badge bg-info text-dark" data-bs-toggle="tooltip" title="Early Procurement Activity (RA 12009 Sec. 12): no award until the funds are effective">EPA</span>@endif
                                         @if ($item->item_id)
                                             {{-- Standard item: click for its TWG specifications (as on this project) --}}
@@ -718,6 +720,25 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     $(document).on('click', '#btn_add_pap', function (e) { e.preventDefault(); loadPapModal(); });
+
+    // ---------- Rebudget: last year's projects not awarded ----------
+    $(document).on('click', '#btn_rebudget', function (e) {
+        e.preventDefault();
+        if (isModalOpen) return;
+        isModalOpen = true;
+        $.get('{{ route("procurement.ppmp.rebudget.entry", $ppmp) }}', function (html) {
+            $('#modal-body').html(html);
+            const el = document.getElementById('PPMP_REBUDGET_MODAL');
+            new bootstrap.Modal(el).show();
+            el.addEventListener('hidden.bs.modal', function () { isModalOpen = false; $('#modal-body').html(''); refreshView(); });
+        }).fail(function (xhr) { isModalOpen = false; toastr.error(xhr.responseJSON?.message ?? 'Could not open the list.', 'Error'); });
+    });
+    $(document).on('click', '.btn-rebudget-item', function () {
+        const btn = $(this).prop('disabled', true), row = btn.closest('tr');
+        $.post('{{ route("procurement.ppmp.rebudget.store", $ppmp) }}', { _token: '{{ csrf_token() }}', item_id: btn.data('id'), ppmp_pap_id: row.find('.js-rebudget-pap').val() })
+            .done(function (res) { toastr.success(res.message, 'Success'); row.find('td:last').html('<span class="text-success"><i class="fas fa-check me-1"></i>Added</span>'); row.find('select').prop('disabled', true); })
+            .fail(function (xhr) { btn.prop('disabled', false); toastr.error(xhr.responseJSON?.message ?? 'Could not rebudget it.', 'Error'); });
+    });
 
     $(document).off('submit', '#form_ppmp_pap').on('submit', '#form_ppmp_pap', function (e) {
         e.preventDefault();

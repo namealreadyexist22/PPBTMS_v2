@@ -34,7 +34,7 @@
                             <select name="expense_class_id" class="form-select form-select-sm" required>
                                 <option value="">Choose...</option>
                                 @foreach ($expenseClasses as $class)
-                                    <option value="{{ $class->id }}" @selected(($line->expense_class_id ?? null) == $class->id)>{{ $class->name }}{{ $class->is_active ? '' : ' [inactive]' }}</option>
+                                    <option value="{{ $class->id }}" data-code="{{ $class->code }}" @selected(($line->expense_class_id ?? null) == $class->id)>{{ $class->name }}{{ $class->is_active ? '' : ' [inactive]' }}</option>
                                 @endforeach
                             </select>
                             <div class="invalid-feedback"></div>
@@ -44,8 +44,25 @@
                             <input type="text" name="description" class="form-control form-control-sm" maxlength="1000" value="{{ $line->description ?? '' }}" placeholder="e.g. Travel for the regional consultations">
                             <div class="invalid-feedback"></div>
                         </div>
+                        {{-- Traveling Expenses: the evaluators see how much is airfare and how much TEV --}}
+                        <div class="col-12 d-none" id="travel_split">
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <label class="form-label small fw-semibold text-muted mb-1">Airfare (PHP)</label>
+                                    <input type="text" inputmode="decimal" name="airfare" class="form-control form-control-sm text-end js-money"
+                                           value="{{ $line?->airfare !== null ? number_format((float) $line->airfare, 2) : '' }}" placeholder="0.00">
+                                    <div class="invalid-feedback"></div>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small fw-semibold text-muted mb-1"><abbr title="Travel expense voucher" class="text-decoration-none">TEV</abbr> (PHP)</label>
+                                    <input type="text" inputmode="decimal" name="tev" class="form-control form-control-sm text-end js-money"
+                                           value="{{ $line?->tev !== null ? number_format((float) $line->tev, 2) : '' }}" placeholder="0.00">
+                                    <div class="invalid-feedback"></div>
+                                </div>
+                            </div>
+                        </div>
                         <div class="col-md-6">
-                            <label class="form-label small fw-semibold text-muted mb-1">Amount (PHP)</label>
+                            <label class="form-label small fw-semibold text-muted mb-1">Amount (PHP) <span class="fw-normal js-travel-only d-none">(airfare + TEV)</span></label>
                             <input type="text" inputmode="decimal" name="amount" class="form-control form-control-sm text-end js-money" required
                                    value="{{ $line ? number_format((float) $line->amount, 2) : '' }}" placeholder="0.00">
                             <div class="invalid-feedback"></div>
@@ -91,15 +108,39 @@
         form.closest('.modal').querySelectorAll('[data-bs-toggle="popover"]').forEach((el) => bootstrap.Popover.getOrCreateInstance(el, { container: form.closest('.modal') }));
         // Money: thousands commas while typing, two decimals on leaving the field
         const amount = form.querySelector('[name="amount"]');
-        amount.addEventListener('input', function () {
-            const raw = this.value.replace(/[^0-9.]/g, '');
-            const [w, d] = raw.split('.');
-            this.value = (w || '').replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (d !== undefined ? '.' + d.slice(0, 2) : '');
+        const num = (el) => parseFloat(el.value.replace(/,/g, '')) || 0;
+        form.querySelectorAll('.js-money').forEach((el) => {
+            el.addEventListener('input', function () {
+                const raw = this.value.replace(/[^0-9.]/g, '');
+                const [w, d] = raw.split('.');
+                this.value = (w || '').replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (d !== undefined ? '.' + d.slice(0, 2) : '');
+            });
+            el.addEventListener('blur', function () {
+                const n = parseFloat(this.value.replace(/,/g, ''));
+                if (!isNaN(n)) this.value = peso(n);
+            });
         });
-        amount.addEventListener('blur', function () {
-            const n = parseFloat(this.value.replace(/,/g, ''));
-            if (!isNaN(n)) this.value = peso(n);
-        });
+
+        // Traveling Expenses: airfare and TEV shown, the amount is their sum
+        const cls = form.querySelector('[name="expense_class_id"]');
+        const airfare = form.querySelector('[name="airfare"]'), tev = form.querySelector('[name="tev"]');
+        const isTravel = () => cls.selectedOptions[0]?.dataset.code === 'TRV';
+        const sum = () => {
+            if (!isTravel()) return;
+            amount.value = (airfare.value || tev.value) ? peso(Math.round((num(airfare) + num(tev)) * 100) / 100) : '';
+            amount.dispatchEvent(new Event('input'));   // updates the budget left
+        };
+        const toggleTravel = () => {
+            const on = isTravel();
+            document.getElementById('travel_split').classList.toggle('d-none', !on);
+            form.querySelector('.js-travel-only').classList.toggle('d-none', !on);
+            amount.readOnly = on;
+            airfare.disabled = tev.disabled = !on;   // not sent for other classes
+            sum();
+        };
+        [airfare, tev].forEach((el) => el.addEventListener('input', sum));
+        cls.addEventListener('change', toggleTravel);
+        toggleTravel();
 
         // Budget left: before this line, and after it (red when it would go over)
         const box = document.getElementById('line_budget_left');

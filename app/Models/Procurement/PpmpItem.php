@@ -16,7 +16,7 @@ class PpmpItem extends Model
         'ppmp_id', 'ppmp_pap_id', 'budget_pap_indicator_id', 'line_uuid', 'item_id', 'description', 'project_type', 'quantity', 'unit_id', 'unit_cost',
         'quantity_size', 'print_brief_specs', 'specifications', 'procurement_mode_id', 'pre_proc_conference', 'is_epa', 'proc_start', 'proc_end',
         'delivery_period', 'fund_source_id', 'allotment_class', 'expense_class_id', 'location_id', 'deployment', 'justification', 'estimated_budget', 'committed_amount',
-        'committed_quantity', 'supporting_documents', 'market_scoping', 'remarks', 'sort_order',
+        'committed_quantity', 'supporting_documents', 'market_scoping', 'remarks', 'sort_order', 'rebudgeted_from', 'rebudgeted_from_year',
     ];
 
     protected function casts(): array

@@ -170,6 +170,7 @@ use Illuminate\Support\Facades\Route;
             ->controller(\App\Http\Controllers\Procurement\BudgetProposalController::class)->group(function () {
                 Route::get('budget-proposals', 'index')->name('budget-proposals.index');
                 Route::post('budget-proposals', 'open')->name('budget-proposals.open');
+                Route::get('budget-proposals/review', 'review')->name('budget-proposals.review');   // before {proposal}
                 Route::get('budget-proposals/{proposal}', 'show')->name('budget-proposals.show');
                 Route::get('budget-proposals/{proposal}/print', 'print')->name('budget-proposals.print');
                 Route::post('budget-proposals/{proposal}/paps', 'papStore')->name('budget-proposals.paps.store');
@@ -181,6 +182,7 @@ use Illuminate\Support\Facades\Route;
                 Route::delete('budget-proposals/{proposal}/lines', 'lineDestroy')->name('budget-proposals.lines.destroy');
                 Route::post('budget-proposals/{proposal}/submit', 'submit')->name('budget-proposals.submit');
                 Route::post('budget-proposals/{proposal}/codes', 'codes')->name('budget-proposals.codes');
+                Route::post('budget-proposals/{proposal}/note', 'note')->name('budget-proposals.note');
                 Route::post('budget-proposals/{proposal}/evaluate', 'evaluate')->name('budget-proposals.evaluate');
                 Route::post('budget-proposals/{proposal}/return', 'returnToDepartment')->name('budget-proposals.return');
                 Route::post('budget-proposals/{proposal}/submitters', 'submitters')->name('budget-proposals.submitters');
@@ -362,6 +364,8 @@ use Illuminate\Support\Facades\Route;
             Route::get('ppmp/{ppmp}/paps/entry', [PpmpController::class, 'papEntry'])->name('ppmp.paps.entry');
             Route::post('ppmp/{ppmp}/paps/store', [PpmpController::class, 'papStore'])->name('ppmp.paps.store');
             Route::delete('ppmp/{ppmp}/paps/destroy', [PpmpController::class, 'papDestroy'])->name('ppmp.paps.destroy');
+            Route::get('ppmp/{ppmp}/rebudget', [PpmpController::class, 'rebudgetEntry'])->name('ppmp.rebudget.entry');
+            Route::post('ppmp/{ppmp}/rebudget', [PpmpController::class, 'rebudgetStore'])->name('ppmp.rebudget.store');
             Route::post('ppmp/{ppmp}/submit', [PpmpController::class, 'submit'])->name('ppmp.submit');
             Route::post('ppmp/{ppmp}/return', [PpmpController::class, 'returnToOffice'])->name('ppmp.return');
             Route::post('ppmp/{ppmp}/amend', [PpmpController::class, 'amend'])->name('ppmp.amend');

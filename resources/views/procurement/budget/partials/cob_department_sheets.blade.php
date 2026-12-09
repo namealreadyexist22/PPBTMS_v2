@@ -229,7 +229,7 @@
                                         <tr>
                                             <td></td>
                                             <td>{{ $loop->first ? $group['location']?->name : '' }}</td>
-                                            <td>{{ $item->item?->name ?? $item->description }}</td>
+                                            <td>{{ $item->item?->name ?? $item->description }}@if ($item->rebudgeted_from_year) <em>(rebudgeted from FY {{ $item->rebudgeted_from_year }})</em>@endif</td>
                                             <td class="c">{{ $qty($item->quantity) }}</td>
                                             <td class="r">{{ $item->unit_cost !== null ? number_format((float) $item->unit_cost, (float) $item->unit_cost == floor((float) $item->unit_cost) ? 0 : 2) : '' }}</td>
                                             <td class="r"><strong>{{ $amt(\App\Support\Money::toCents($item->estimated_budget)) }}</strong></td>

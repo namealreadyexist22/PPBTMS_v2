@@ -9,6 +9,7 @@ use App\Models\Procurement\BudgetPap;
 use App\Models\Procurement\BudgetPapIndicator;
 use App\Models\Procurement\BudgetProposalPeriod;
 use App\Models\Procurement\BudgetProposal;
+use App\Models\Procurement\ExpenseClass;
 use App\Models\Procurement\FundSource;
 use App\Models\Procurement\Office;
 use App\Models\User;
@@ -127,6 +128,16 @@ class BudgetProposalService
             throw new ProcurementException('That budget line is not in this Budget Proposal.');
         }
 
+        // Traveling: the amount is airfare + TEV, both stated by the department
+        if (ExpenseClass::whereKey($data['expense_class_id'] ?? null)->value('code') === ExpenseClass::TRAVELING) {
+            if (! isset($data['airfare'], $data['tev']) || $data['airfare'] === '' || $data['tev'] === '') {
+                throw new ProcurementException('Enter the airfare and the TEV of the traveling expenses (0 if none).');
+            }
+            $data['amount'] = Money::fromCents(Money::toCents($data['airfare']) + Money::toCents($data['tev']));
+        } else {
+            $data['airfare'] = $data['tev'] = null;
+        }
+
         if (Money::toCents($data['amount'] ?? 0) <= 0) {
             throw new ProcurementException('The amount must be greater than zero.');
         }
@@ -143,7 +154,7 @@ class BudgetProposalService
             throw new ProcurementException("{$pap->proposal->department->shortName()} is budgeted under {$budgetFund->label()}; choose a {$budgetFund->label()} source of funds.");
         }
 
-        $values = collect($data)->only(['expense_class_id', 'location_id', 'fund_source_id', 'description', 'amount', 'remarks'])->all()
+        $values = collect($data)->only(['expense_class_id', 'location_id', 'fund_source_id', 'description', 'amount', 'airfare', 'tev', 'remarks'])->all()
             + ['budget_pap_id' => $pap->id];
 
         if ($line) {
@@ -245,6 +256,13 @@ class BudgetProposalService
         return $proposal;
     }
 
+    /** The evaluator's note on a PAP or a budget line while it is under review (empty clears it). */
+    public function setReviewNote(BudgetProposal $proposal, BudgetPap|BudgetLine $item, ?string $note): void
+    {
+        $this->assertStatus($proposal, [BudgetProposalStatus::Submitted]);
+        $item->forceFill(['review_note' => trim((string) $note) === '' ? null : trim($note)])->save();
+    }
+
     /** Back to the offices for changes (submitted, or evaluated to reopen it). */
     public function returnToDepartment(BudgetProposal $proposal, User $user, string $remarks): BudgetProposal
     {
@@ -290,14 +308,20 @@ class BudgetProposalService
     /** Why the year's proposals cannot be started or written now (before it opens, after the deadline), or null */
     public function closedMessage(int $fiscalYear): ?string
     {
-        return $this->period($fiscalYear)?->closedMessage();
+        return $fiscalYear < now()->year ? "FY {$fiscalYear} has ended: its Budget Proposals are archived." : $this->period($fiscalYear)?->closedMessage();
     }
 
     /** Can it be changed and submitted now? Draft or returned, within the year's period; a returned one any time. */
     public function isWritable(BudgetProposal $proposal): bool
     {
-        return $proposal->status->isEditable()
+        return ! $this->isArchived($proposal) && $proposal->status->isEditable()
             && ($proposal->status === BudgetProposalStatus::Returned || $this->closedMessage($proposal->fiscal_year) === null);
+    }
+
+    /** Its fiscal year has ended: kept for the record only, nothing can change */
+    public function isArchived(BudgetProposal $proposal): bool
+    {
+        return $proposal->fiscal_year < now()->year;
     }
 
     /** Starting a proposal: only within the year's period */
@@ -328,6 +352,7 @@ class BudgetProposalService
 
     protected function assertEditable(BudgetProposal $proposal): void
     {
+        $this->assertNotArchived($proposal);
         if (! $proposal->status->isEditable()) {
             throw new ProcurementException("The FY {$proposal->fiscal_year} Budget Proposal of {$proposal->department->shortName()} is {$proposal->status->value}; it can no longer be changed" . ($proposal->status === BudgetProposalStatus::Evaluated ? ' unless the evaluator returns it.' : '.'));
         }
@@ -338,8 +363,16 @@ class BudgetProposalService
         }
     }
 
+    protected function assertNotArchived(BudgetProposal $proposal): void
+    {
+        if ($this->isArchived($proposal)) {
+            throw new ProcurementException("FY {$proposal->fiscal_year} has ended: its Budget Proposal is archived and can no longer be changed.");
+        }
+    }
+
     protected function assertStatus(BudgetProposal $proposal, array $statuses): void
     {
+        $this->assertNotArchived($proposal);
         if (! in_array($proposal->status, $statuses, true)) {
             throw new ProcurementException("The Budget Proposal is {$proposal->status->value}.");
         }

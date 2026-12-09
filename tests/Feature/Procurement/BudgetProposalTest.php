@@ -79,11 +79,14 @@ class BudgetProposalTest extends TestCase
         $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['id' => $ict->id, 'title' => 'Renamed'])->assertForbidden();   // MIS's PAP
         $plans = $proposal->paps()->where('office_id', $this->research->id)->sole();
 
-        // A budget line on MIS's PAP
-        $this->actingAs($this->misStaff)->postJson(route('procurement.budget-proposals.lines.store', $proposal), [
+        // A budget line on MIS's PAP. Traveling: airfare and TEV are required, the amount is their sum
+        $travel = [
             'budget_pap_id' => $systems->id, 'expense_class_id' => \App\Models\Procurement\ExpenseClass::where('code', 'TRV')->value('id'),
-            'fund_source_id' => FundSource::where('code', 'COB')->value('id'), 'description' => 'Travel', 'amount' => '70,000',
-        ])->assertOk();
+            'fund_source_id' => FundSource::where('code', 'COB')->value('id'), 'description' => 'Travel', 'amount' => '1',
+        ];
+        $this->actingAs($this->misStaff)->postJson(route('procurement.budget-proposals.lines.store', $proposal), $travel)
+            ->assertStatus(422)->assertJsonFragment(['message' => 'Enter the airfare and the TEV of the traveling expenses (0 if none).']);
+        $this->postJson(route('procurement.budget-proposals.lines.store', $proposal), $travel + ['airfare' => '50,000', 'tev' => '20,000'])->assertOk();
         // The description is optional: the line shows as its expense class
         $this->postJson(route('procurement.budget-proposals.lines.store', $proposal), [
             'budget_pap_id' => $systems->id, 'expense_class_id' => \App\Models\Procurement\ExpenseClass::where('code', 'TRN')->value('id'),
@@ -93,9 +96,10 @@ class BudgetProposalTest extends TestCase
         $this->postJson(route('procurement.budget-proposals.lines.store', $proposal), [
             'budget_pap_id' => $systems->id, 'expense_class_id' => \App\Models\Procurement\ExpenseClass::where('code', 'TRV')->value('id'),
             'fund_source_id' => FundSource::where('code', 'COB')->value('id'), 'description' => 'Second trip', 'amount' => '30,000',
+            'airfare' => '0', 'tev' => '30,000',
         ])->assertOk();
         $this->get(route('procurement.budget-proposals.show', $proposal))->assertOk()
-            ->assertSeeInOrder(['Traveling Expenses', '100,000.00', 'Travel', '70,000.00', 'Second trip', '30,000.00', 'Training Expenses', '15,000.00']);
+            ->assertSeeInOrder(['Traveling Expenses', '100,000.00', 'Travel', 'Airfare 50,000.00 · TEV 20,000.00', '70,000.00', 'Second trip', '30,000.00', 'Training Expenses', '15,000.00']);
 
         // The PPMP picks a PAP (before any code) and uses it; a PAP in a PPMP cannot be removed
         $ppmps = app(PpmpService::class);
@@ -113,6 +117,18 @@ class BudgetProposalTest extends TestCase
 
         // The evaluator: suggested codes (by office, in order), duplicates refused, evaluate once all have one
         $this->actingAs($this->evaluator)->get(route('procurement.budget-proposals.index', ['fy' => 2027]))->assertOk()->assertSee('LEGAL DEPARTMENT')->assertSee('Evaluate');
+        // The review queue: submitted ones of any year; only for the evaluator
+        $this->get(route('procurement.budget-proposals.review'))->assertOk()->assertSee('PLANNING, POLICY AND SPECIAL PROJECTS DEPARTMENT')->assertSee('115,000.00');
+        $this->get(route('procurement.budget-proposals.review', ['status' => 'evaluated']))->assertOk()->assertSee('None.');
+        $this->actingAs($this->misStaff)->get(route('procurement.budget-proposals.review'))->assertForbidden();
+        // Notes on a PAP and a budget line: the evaluator's only, while submitted; empty removes it
+        $travelLine = \App\Models\Procurement\BudgetLine::where('description', 'Travel')->sole();
+        $this->postJson(route('procurement.budget-proposals.note', $proposal), ['type' => 'pap', 'id' => $ict->id, 'note' => 'x'])->assertForbidden();
+        $this->actingAs($this->evaluator)->postJson(route('procurement.budget-proposals.note', $proposal), ['type' => 'line', 'id' => $travelLine->id, 'note' => 'Airfare looks high: 2 trips only'])->assertOk();
+        $this->postJson(route('procurement.budget-proposals.note', $proposal), ['type' => 'pap', 'id' => $plans->id, 'note' => 'Wrong title'])->assertOk();
+        $this->postJson(route('procurement.budget-proposals.note', $proposal), ['type' => 'pap', 'id' => $plans->id, 'note' => ''])->assertOk();
+        $this->assertNull($plans->fresh()->review_note);
+        $this->get(route('procurement.budget-proposals.review'))->assertOk()->assertSeeInOrder(['115,000.00', '1', 'Evaluate']);
         $this->get(route('procurement.budget-proposals.show', $proposal))->assertOk()
             ->assertSee('value="27-05011-01"', false)->assertSee('value="27-05012-01"', false)->assertSee('value="27-05012-02"', false);
         $this->postJson(route('procurement.budget-proposals.codes', $proposal), ['codes' => [$ict->id => '27-05012-01', $systems->id => '27-05012-01']])->assertStatus(422);
@@ -130,9 +146,33 @@ class BudgetProposalTest extends TestCase
         // Returned to reopen it
         $this->actingAs($this->evaluator)->postJson(route('procurement.budget-proposals.return', $proposal), ['remarks' => ''])->assertStatus(422);
         $this->postJson(route('procurement.budget-proposals.return', $proposal), ['remarks' => 'Add the training line'])->assertOk();
-        $this->actingAs($this->misStaff)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('Add the training line');
+        $this->actingAs($this->misStaff)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('Add the training line')
+            ->assertSee('Airfare looks high: 2 trips only')->assertDontSee('aria-label="Review note"', false);
+        // Kept when the department edits the line; no notes once out of review
+        $this->postJson(route('procurement.budget-proposals.lines.store', $proposal), ['id' => $travelLine->id, 'budget_pap_id' => $systems->id, 'expense_class_id' => $travelLine->expense_class_id,
+            'fund_source_id' => $travelLine->fund_source_id, 'description' => 'Travel', 'amount' => '50,000', 'airfare' => '30,000', 'tev' => '20,000'])->assertOk();
+        $this->assertSame('Airfare looks high: 2 trips only', $travelLine->fresh()->review_note);
+        $this->actingAs($this->evaluator)->postJson(route('procurement.budget-proposals.note', $proposal), ['type' => 'pap', 'id' => $ict->id, 'note' => 'x'])->assertStatus(422);
+        $this->actingAs($this->misStaff);
         $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['id' => $systems->id, 'title' => 'Systems Development'])->assertOk();
         $this->assertSame('27-05012-01', $systems->fresh()->code);
+    }
+
+    public function test_a_proposal_of_an_ended_year_is_archived(): void
+    {
+        $year = now()->year - 1;
+        $proposal = app(\App\Services\Procurement\BudgetProposalService::class)->forDepartment($this->ppspd, $year, $this->misStaff);
+        $proposal->update(['status' => BudgetProposalStatus::Submitted, 'submitted_at' => now()->subYear()]);
+
+        // Not started, written, evaluated or returned; viewed only
+        $this->actingAs($this->misStaff)->postJson(route('procurement.budget-proposals.open'), ['department_id' => $this->ppspd->id, 'fiscal_year' => $year - 1])->assertStatus(422);
+        $this->postJson(route('procurement.budget-proposals.paps.store', $proposal), ['office_id' => $this->mis->id, 'title' => 'Late'])->assertStatus(422);
+        $this->actingAs($this->evaluator)->get(route('procurement.budget-proposals.show', $proposal))->assertOk()->assertSee('Archived:')->assertDontSee('id="btn_evaluate"', false);
+        $this->postJson(route('procurement.budget-proposals.return', $proposal), ['remarks' => 'x'])->assertStatus(422);
+        $this->postJson(route('procurement.budget-proposals.evaluate', $proposal))->assertStatus(422);
+        // The queue is per year
+        $this->get(route('procurement.budget-proposals.review', ['fy' => $year]))->assertOk()->assertSee('has ended')->assertSee('PPSPD');
+        $this->get(route('procurement.budget-proposals.review', ['fy' => $year + 1]))->assertOk()->assertSee('Nothing to evaluate.');
     }
 
     public function test_proposals_are_started_written_and_submitted_within_the_budget_call(): void
